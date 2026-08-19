@@ -1,0 +1,10 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "kith-new",
+      "url": "http://localhost:1421",
+      "port": 1421
+    }
+  ]
+}
