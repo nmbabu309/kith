@@ -6,6 +6,9 @@ dist/
 # Build output
 dist/
 build/
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
 
 # IDE
 .idea/

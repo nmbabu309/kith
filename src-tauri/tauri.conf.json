@@ -29,22 +29,18 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "script-src": "'self' 'unsafe-inline'",
+        "script-src": "'self' 'unsafe-inline' https://www.youtube.com https://*.youtube.com",
         "style-src": "'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src": "'self' https://fonts.gstatic.com",
-        "connect-src": "'self' ws://localhost:8080 http://localhost:1420 https://*.supabase.co wss://*.supabase.co",
-        "media-src": "'self' https:",
+        "frame-src": "https://www.youtube.com https://www.youtube-nocookie.com",
+        "connect-src": "'self' http://localhost:1421 https://*.supabase.co wss://*.supabase.co",
+        "media-src": "'self' https: blob:",
         "img-src": "'self' https: data: blob:"
       }
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["msi", "nsis", "dmg", "app"],
-    "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png"
-    ]
+    "targets": ["msi", "nsis", "dmg", "app"]
   }
 }

@@ -8,6 +8,7 @@ import WatchActivity from "@/components/Activities/WatchActivity";
 import MusicActivity from "@/components/Activities/MusicActivity";
 import WhiteboardActivity from "@/components/Activities/WhiteboardActivity";
 import CodeActivity from "@/components/Activities/CodeActivity";
+import GlobalMusicPlayer from "@/components/Room/GlobalMusicPlayer";
 import FloatingScreenShare from "./FloatingScreenShare";
 import {
   Mic,
@@ -32,7 +33,7 @@ import {
   joinRoom as joinRoomSvc,
   leaveRoom as leaveRoomSvc,
   fetchRoom,
-  updateParticipantStatus,
+  touchPresence,
 } from "@/services/roomService";
 import { WebRTCManager } from "@/services/webrtc/WebRTCManager";
 import { ActivitySyncService } from "@/services/activities/ActivitySyncService";
@@ -46,6 +47,34 @@ export interface TransferFile {
   blob: Blob;
   senderId: string;
   objectUrl?: string; // set when complete
+}
+
+// ============================================
+// P2P file transfer helpers
+// ============================================
+
+const FILE_ID_LEN = 8;
+const FILE_CHUNK_SIZE = 64 * 1024;
+
+/** Normalize a file id to exactly FILE_ID_LEN chars (used as binary header). */
+function normalizeFileId(id: string): string {
+  return id.padEnd(FILE_ID_LEN, "0").slice(0, FILE_ID_LEN);
+}
+
+/** Prepend the file id to a chunk so concurrent transfers never interleave. */
+function frameChunk(fileId: string, chunk: ArrayBuffer): ArrayBuffer {
+  const header = new TextEncoder().encode(fileId);
+  const out = new Uint8Array(FILE_ID_LEN + chunk.byteLength);
+  out.set(header, 0);
+  out.set(new Uint8Array(chunk), FILE_ID_LEN);
+  return out.buffer;
+}
+
+function unframeChunk(buf: ArrayBuffer): { fileId: string; payload: ArrayBuffer } | null {
+  if (buf.byteLength <= FILE_ID_LEN) return null;
+  const bytes = new Uint8Array(buf);
+  const fileId = new TextDecoder().decode(bytes.slice(0, FILE_ID_LEN));
+  return { fileId, payload: bytes.slice(FILE_ID_LEN).buffer };
 }
 
 // ============================================
@@ -72,6 +101,10 @@ export default function Room() {
   const [remoteStreams, setRemoteStreams] = useState<Map<string, MediaStream>>(
     new Map()
   );
+  // Screen shares live in their own map so they never clobber camera video
+  const [screenStreams, setScreenStreams] = useState<Map<string, MediaStream>>(
+    new Map()
+  );
   const [fileTransfers, setFileTransfers] = useState<Map<string, TransferFile>>(new Map());
   const [copiedId, setCopiedId] = useState(false);
   const [audioInputId, setAudioInputId] = useState<string>("");
@@ -81,6 +114,8 @@ export default function Room() {
   const signalingRef = useRef<SupabaseSignalingService | null>(null);
   const webrtcRef = useRef<WebRTCManager | null>(null);
   const activitySyncRef = useRef<ActivitySyncService | null>(null);
+  // Peers whose "main" stream already carries camera video
+  const mainVideoPeersRef = useRef<Set<string>>(new Set());
 
   const {
     localStreamRef,
@@ -149,15 +184,35 @@ export default function Room() {
     webrtcRef.current = manager;
 
     manager.setCallbacks({
-      onRemoteStream: (peerId, stream) => {
-        setRemoteStreams((prev) => {
+      onRemoteStream: (peerId, stream, kind) => {
+        // Correction for the rare "screen arrived first" case: a mic-less
+        // peer who shares their screen before ever sending camera video.
+        if (
+          kind === "main" &&
+          !stream.getAudioTracks().length &&
+          !mainVideoPeersRef.current.has(peerId) &&
+          useRoomStore.getState().room?.participants.find((p) => p.id === peerId)?.isScreenSharing
+        ) {
+          kind = "screen";
+        }
+        if (kind === "main" && stream.getVideoTracks().length > 0) {
+          mainVideoPeersRef.current.add(peerId);
+        }
+        const setState = kind === "screen" ? setScreenStreams : setRemoteStreams;
+        setState((prev) => {
           const next = new Map(prev);
           next.set(peerId, stream);
           return next;
         });
       },
       onPeerDisconnected: (peerId) => {
+        mainVideoPeersRef.current.delete(peerId);
         setRemoteStreams((prev) => {
+          const next = new Map(prev);
+          next.delete(peerId);
+          return next;
+        });
+        setScreenStreams((prev) => {
           const next = new Map(prev);
           next.delete(peerId);
           return next;
@@ -212,28 +267,26 @@ export default function Room() {
               window.dispatchEvent(new CustomEvent("receive_tldraw_full_sync", { detail: { snapshot: msg.snapshot } }));
             } else if (msg.type === "code_sync") {
               window.dispatchEvent(new CustomEvent("receive_code", { detail: { update: msg.update } }));
+            } else if (msg.type === "code_request_sync") {
+              window.dispatchEvent(new CustomEvent("request_code_sync", { detail: { fromId: peerId } }));
             }
           } catch (e) {
             console.error("Failed to parse data message", e);
           }
         } else if (data instanceof ArrayBuffer) {
+          const framed = unframeChunk(data);
+          if (!framed) return;
           setFileTransfers((prev) => {
+            const tf = prev.get(framed.fileId);
+            // Unknown id or already-finished transfer: ignore the chunk
+            if (!tf || tf.objectUrl) return prev;
             const next = new Map(prev);
-            // Find active transfer from this peer
-            let activeId: string | null = null;
-            let activeTf: TransferFile | null = null;
-            for (const [id, tf] of next.entries()) {
-              if (tf.senderId === peerId && !tf.objectUrl) {
-                activeId = id;
-                activeTf = tf;
-                break;
-              }
-            }
-            if (activeId && activeTf) {
-              activeTf.blob = new Blob([activeTf.blob, data]);
-              activeTf.received += data.byteLength;
-              next.set(activeId, { ...activeTf });
-            }
+            const updated: TransferFile = {
+              ...tf,
+              blob: new Blob([tf.blob, framed.payload]),
+              received: tf.received + framed.payload.byteLength,
+            };
+            next.set(framed.fileId, updated);
             return next;
           });
         }
@@ -242,7 +295,7 @@ export default function Room() {
 
     manager.setupSignalingHandlers();
 
-    // Handle incoming chat messages
+    // Handle incoming chat messages and presence
     signaling.onMessage((msg: any) => {
       if (msg.type === "chat_message") {
         addChatMessage({
@@ -251,6 +304,8 @@ export default function Room() {
           text: msg.text,
           timestamp: msg.timestamp,
         });
+      } else if (msg.type === "participant_left") {
+        useRoomStore.getState().removeParticipant(msg.participantId);
       }
     });
 
@@ -293,6 +348,15 @@ export default function Room() {
     };
     window.addEventListener("broadcast_code", handleBroadcastCode);
 
+    const handleBroadcastCodeRequest = () => {
+      if (webrtcRef.current) {
+        webrtcRef.current.broadcastData(JSON.stringify({
+          type: "code_request_sync"
+        }));
+      }
+    };
+    window.addEventListener("broadcast_request_code_sync", handleBroadcastCodeRequest);
+
     // Get mic stream FIRST so it's ready when peer connections form
     const initAndJoin = async () => {
       const stream = await initAudio();
@@ -316,7 +380,9 @@ export default function Room() {
       manager.disconnect();
       webrtcRef.current = null;
       signalingRef.current = null;
+      mainVideoPeersRef.current.clear();
       setRemoteStreams(new Map());
+      setScreenStreams(new Map());
     };
   }, [isInRoom, participant?.id]);
 
@@ -327,10 +393,13 @@ export default function Room() {
     const participantId = participant.id;
 
     const handleBeforeUnload = () => {
-      // Use sendBeacon for reliable cleanup on tab close
-      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-      const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-      if (supabaseUrl && supabaseKey) {
+      // Use sendBeacon-style keepalive fetch for reliable cleanup on tab close.
+      // Credentials may live in .env OR in localStorage (setup screen) — check both.
+      const supabaseUrl =
+        import.meta.env.VITE_SUPABASE_URL || localStorage.getItem("kith-supabase-url");
+      const supabaseKey =
+        import.meta.env.VITE_SUPABASE_ANON_KEY || localStorage.getItem("kith-supabase-key");
+      if (supabaseUrl && supabaseKey && participantId) {
         const url = `${supabaseUrl}/rest/v1/participants?id=eq.${participantId}`;
         // sendBeacon doesn't support DELETE, so we use fetch with keepalive
         fetch(url, {
@@ -352,6 +421,38 @@ export default function Room() {
       // Also clean up on HMR unmount / component unmount
       leaveRoomSvc(participantId).catch(() => {});
     };
+  }, [isInRoom, participant?.id]);
+
+  // ---- Presence heartbeat + ghost sweep ----
+  // Every client refreshes its row once a minute. If we see a peer whose
+  // row hasn't been refreshed in >3 minutes (crash, sleep, lost tab),
+  // we delete it so the participant list self-heals.
+  useEffect(() => {
+    if (!isInRoom || !participant) return;
+    const myId = participant.id;
+    const GHOST_AFTER_MS = 3 * 60 * 1000;
+
+    const sweepGhosts = () => {
+      const store = useRoomStore.getState();
+      const current = store.room?.participants || [];
+      for (const p of current) {
+        if (p.id === myId) continue;
+        if (Date.now() - p.joinedAt > GHOST_AFTER_MS) {
+          leaveRoomSvc(p.id).catch(() => {});
+          store.removeParticipant(p.id);
+        }
+      }
+    };
+
+    touchPresence(myId).catch(() => {});
+    sweepGhosts();
+
+    const interval = setInterval(() => {
+      touchPresence(myId).catch(() => {});
+      sweepGhosts();
+    }, 60_000);
+
+    return () => clearInterval(interval);
   }, [isInRoom, participant?.id]);
 
   // ---- Sync local stream with WebRTC when it changes ----
@@ -390,7 +491,7 @@ export default function Room() {
   // ---- Controls ----
 
   const handleToggleMute = useCallback(async () => {
-    const stream = await toggleMute();
+    const stream = await toggleMute(audioInputId);
     if (stream && webrtcRef.current) {
       webrtcRef.current.setLocalStream(stream);
     }
@@ -398,10 +499,10 @@ export default function Room() {
       type: "update_participant",
       isMuted: !isMuted,
     });
-  }, [toggleMute, isMuted]);
+  }, [toggleMute, isMuted, audioInputId]);
 
   const handleToggleVideo = useCallback(async () => {
-    const stream = await toggleVideo();
+    const stream = await toggleVideo(videoInputId);
     if (stream && webrtcRef.current) {
       webrtcRef.current.setLocalStream(stream);
     }
@@ -409,7 +510,7 @@ export default function Room() {
       type: "update_participant",
       isVideoOn: !isVideoOn,
     });
-  }, [toggleVideo, isVideoOn]);
+  }, [toggleVideo, isVideoOn, videoInputId]);
 
   const handleToggleScreenShare = useCallback(async () => {
     const stream = await toggleScreenShare();
@@ -443,24 +544,21 @@ export default function Room() {
     }
   };
 
-  const handleFileSend = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !webrtcRef.current || !participant) return;
+  const sendFileOverWebRTC = async (file: File) => {
+    const manager = webrtcRef.current;
+    if (!manager || !participant) return;
 
-    // Reset input
-    e.target.value = "";
+    const fileId = normalizeFileId(Math.random().toString(36).substring(2, 9));
 
-    const fileId = Math.random().toString(36).substring(2, 9);
-    
-    // 1. Send start
-    webrtcRef.current.broadcastData(JSON.stringify({
+    // 1. Announce the transfer
+    manager.broadcastData(JSON.stringify({
       type: "file_start",
       id: fileId,
       name: file.name,
-      size: file.size
+      size: file.size,
     }));
 
-    // Add local message
+    // Local echo in chat
     const url = URL.createObjectURL(file);
     addChatMessage({
       fromId: participant.id,
@@ -469,35 +567,45 @@ export default function Room() {
       timestamp: Date.now(),
       fileUrl: url,
       fileName: file.name,
-      fileSize: file.size
+      fileSize: file.size,
     });
 
-    // 2. Read and send chunks (64KB)
-    const CHUNK_SIZE = 64 * 1024;
-    const reader = new FileReader();
+    // 2. Stream chunks, pausing when data channels are saturated so we
+    //    never blow past the browser's internal send buffer.
     let offset = 0;
-    
-    const readNextChunk = () => {
-      const slice = file.slice(offset, offset + CHUNK_SIZE);
-      reader.readAsArrayBuffer(slice);
-    };
-    
-    reader.onload = () => {
-      if (reader.result instanceof ArrayBuffer) {
-        webrtcRef.current?.broadcastData(reader.result);
-        offset += reader.result.byteLength;
-        
-        if (offset < file.size) {
-          setTimeout(readNextChunk, 10);
-        } else {
-          webrtcRef.current?.broadcastData(JSON.stringify({
-            type: "file_done",
-            id: fileId
-          }));
-        }
+    try {
+      while (offset < file.size) {
+        await manager.waitForDrain();
+        const slice = file.slice(offset, offset + FILE_CHUNK_SIZE);
+        const buffer = await slice.arrayBuffer();
+        manager.broadcastData(frameChunk(fileId, buffer));
+        offset += buffer.byteLength;
+      }
+      await manager.waitForDrain();
+      manager.broadcastData(JSON.stringify({ type: "file_done", id: fileId }));
+    } catch (err) {
+      console.error("[Room] File transfer failed:", err);
+    }
+  };
+
+  useEffect(() => {
+    const handleSendFileP2P = (e: any) => {
+      if (e.detail?.file) {
+        sendFileOverWebRTC(e.detail.file);
       }
     };
-    readNextChunk();
+    window.addEventListener("send_file_p2p", handleSendFileP2P);
+    return () => window.removeEventListener("send_file_p2p", handleSendFileP2P);
+  }, [participant]);
+
+  const handleFileSend = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    // Reset input
+    e.target.value = "";
+    sendFileOverWebRTC(file);
+
   };
 
   const formatBytes = (bytes: number) => {
@@ -532,6 +640,26 @@ export default function Room() {
     [setActivity]
   );
 
+  const [audioBlocked, setAudioBlocked] = useState(false);
+
+  // ---- Handle Audio Blocked ----
+  useEffect(() => {
+    const handleAudioBlocked = () => {
+      setAudioBlocked(true);
+    };
+    window.addEventListener("audio_blocked", handleAudioBlocked);
+    return () => {
+      window.removeEventListener("audio_blocked", handleAudioBlocked);
+    };
+  }, []);
+
+  const handleEnableAudio = () => {
+    document.querySelectorAll("audio, video").forEach(el => {
+      (el as any).play().catch(() => {});
+    });
+    setAudioBlocked(false);
+  };
+
   // ---- Not in room: show landing page ----
   if (!isInRoom) {
     return <LandingPage />;
@@ -540,20 +668,68 @@ export default function Room() {
   const otherParticipants =
     room?.participants.filter((p) => p.id !== participant?.id) || [];
 
-  const screenSharingParticipants = otherParticipants.filter(p => p.isScreenSharing);
-  const screenShares = screenSharingParticipants
-    .map(p => ({
-      id: p.id,
-      name: p.displayName,
-      stream: remoteStreams.get(p.id) as MediaStream,
-    }))
-    .filter(s => s.stream);
+  // Screen streams are classified at the WebRTC layer now — a stream in
+  // this map IS a screen share, no presence-flag guesswork needed.
+  const screenShares = Array.from(screenStreams.entries())
+    .filter(([id]) => otherParticipants.some((p) => p.id === id))
+    .map(([id, stream]) => ({
+      id,
+      name: room?.participants.find((p) => p.id === id)?.displayName || "Someone",
+      stream,
+    }));
 
   return (
     <div className="room">
+      <GlobalMusicPlayer 
+        activitySync={activitySyncRef.current} 
+        onStartLocalStream={(stream) => {
+          if (webrtcRef.current) webrtcRef.current.setLocalStream(stream);
+        }}
+        onStopLocalStream={() => {
+          if (webrtcRef.current && localStreamRef.current) {
+            webrtcRef.current.setLocalStream(localStreamRef.current);
+          }
+        }}
+      />
+      {audioBlocked && (
+        <div 
+          className="audio-blocked-overlay" 
+          onClick={handleEnableAudio}
+          style={{
+            position: "fixed",
+            top: 0, left: 0, right: 0, bottom: 0,
+            backgroundColor: "rgba(0,0,0,0.8)",
+            zIndex: 9999,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            cursor: "pointer"
+          }}
+        >
+          <div style={{
+            background: "var(--bg-secondary)",
+            padding: "24px 32px",
+            borderRadius: "12px",
+            textAlign: "center",
+            border: "1px solid var(--border-color)",
+            boxShadow: "0 10px 40px rgba(0,0,0,0.5)"
+          }}>
+            <h3 style={{ margin: "0 0 12px 0", color: "var(--text-primary)" }}>Browser Blocked Autoplay</h3>
+            <p style={{ margin: "0 0 24px 0", color: "var(--text-secondary)" }}>
+              Please click anywhere to enable audio and media playback for this room.
+            </p>
+            <button className="primary-btn" onClick={handleEnableAudio}>
+              Enable Audio
+            </button>
+          </div>
+        </div>
+      )}
+
       <Sidebar
         currentActivity={currentActivity}
         onActivityChange={handleActivityChange}
+        activitySync={activitySyncRef.current}
       />
 
       <main className="room-main">

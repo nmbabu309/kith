@@ -10,9 +10,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
-    "server": "cd signaling-server && npm run dev",
-    "server:install": "cd signaling-server && npm install"
+    "tauri:build": "tauri build"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
@@ -20,15 +18,12 @@
     "@tauri-apps/api": "^2.0.0",
     "lucide-react": "^0.468.0",
     "monaco-editor": "^0.33.0",
-    "nanoid": "^5.0.9",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-player": "^3.4.0",
     "react-rnd": "^10.5.3",
-    "simple-peer": "^9.11.1",
     "tldraw": "^5.3.2",
     "y-monaco": "^0.1.6",
-    "y-websocket": "^2.0.4",
+    "y-protocols": "^1.0.7",
     "yjs": "^13.6.21",
     "zustand": "^5.0.2"
   },
@@ -36,9 +31,8 @@
     "@tauri-apps/cli": "^2.0.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
-    "@types/simple-peer": "^9.11.8",
     "@vitejs/plugin-react": "^4.3.4",
-    "typescript": "^5.6.3",
+    "typescript": "^5.9.3",
     "vite": "^6.0.3"
   }
 }

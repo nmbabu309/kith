@@ -14,10 +14,10 @@ export default defineConfig(async () => {
     //
     // 1. prevent vite from obscuring rust errors
     clearScreen: false,
-    // 2. tauri expects a fixed port, 0 makes it dynamic
+    // 2. tauri expects a fixed port (see src-tauri/tauri.conf.json devUrl)
     server: {
-      port: 1420,
-      strictPort: false,
+      port: 1421,
+      strictPort: true,
       watch: {
         // 3. tell vite to ignore watching `src-tauri`
         ignored: ["**/src-tauri/**"],

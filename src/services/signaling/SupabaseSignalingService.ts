@@ -36,7 +36,7 @@ export class SupabaseSignalingService {
     }
 
     this.channel = this.supabase.channel(`room:${roomId}`, {
-      config: { broadcast: { self: true } },
+      config: { broadcast: { self: true }, presence: { key: participantId } },
     });
 
     // Listen for all signaling messages on a single broadcast event
@@ -50,10 +50,28 @@ export class SupabaseSignalingService {
       }
     );
 
+    // Listen for presence state changes (specifically leaves)
+    this.channel.on("presence", { event: "leave" }, ({ key, leftPresences }) => {
+      leftPresences.forEach((presence: any) => {
+        if (presence.participantId) {
+          this.messageHandlers.forEach((h) => h({
+            type: "participant_left",
+            participantId: presence.participantId
+          }));
+        }
+      });
+    });
+
     await new Promise<void>((resolve, reject) => {
-      this.channel!.subscribe((status) => {
+      this.channel!.subscribe(async (status) => {
         if (status === "SUBSCRIBED") {
           this.isSubscribed = true;
+          // Track our own presence
+          await this.channel!.track({
+            participantId: this.participantId,
+            displayName: this.participantName,
+          });
+          
           // Announce join
           this.sendRaw({
             type: "participant_joined",

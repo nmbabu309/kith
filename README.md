@@ -18,6 +18,7 @@ cd kith && npm install
 
 1. Create a free Supabase project at [supabase.com](https://app.supabase.com)
 2. Open the SQL Editor and run the schema from `supabase/schema.sql`
+   (already have tables? run `supabase/rls-policies.sql` instead to secure them)
 3. Copy your project URL and anon key
 
 ### 3. Run the app
@@ -52,7 +53,6 @@ kith/
 ├── package.json             # Frontend dependencies
 ├── vite.config.ts           # Vite + path aliases
 ├── tsconfig.json            # TypeScript config
-├── .env.example             # Environment variables template
 │
 ├── src/
 │   ├── main.tsx             # React entry
@@ -71,14 +71,18 @@ kith/
 │   ├── services/
 │   │   ├── roomService.ts   # Room CRUD via Supabase
 │   │   ├── signaling/
-│   │   │   ├── SignalingService.ts        # Base WebSocket signaling
 │   │   │   └── SupabaseSignalingService.ts # Supabase Realtime signaling
+│   │   ├── activities/
+│   │   │   └── ActivitySyncService.ts      # Watch/music event sync
 │   │   └── webrtc/
-│   │       └── WebRTCManager.ts           # WebRTC peer management
+│   │       └── WebRTCManager.ts            # WebRTC peer management
 │   │
 │   ├── components/
 │   │   ├── Room/
-│   │   │   └── Room.tsx            # Main room component
+│   │   │   ├── Room.tsx              # Main room component
+│   │   │   ├── GlobalMusicPlayer.tsx # Persistent music playback
+│   │   │   ├── FloatingScreenShare.tsx
+│   │   │   └── InlineDevicePicker.tsx
 │   │   ├── Sidebar/
 │   │   │   └── Sidebar.tsx         # Left sidebar with nav + participants
 │   │   ├── ParticipantGrid/
@@ -98,12 +102,13 @@ kith/
 │   ├── Cargo.toml          # Rust dependencies
 │   ├── tauri.conf.json     # Tauri config (windows, CSP, bundle)
 │   ├── src/
-│   │   ├── main.rs         # Tauri entry point + room commands
-│   │   └── remote_control.rs # Native screen capture + input injection (Windows)
+│   │   └── main.rs         # Tauri entry + native input injection (remote control)
 │   └── icons/              # App icons
 │
 └── supabase/
-    └── schema.sql          # Database schema (run in Supabase SQL Editor)
+    ├── schema.sql          # Database schema (run in Supabase SQL Editor)
+    ├── rls-policies.sql    # Security policies for existing projects
+    └── cleanup.sql         # Optional scheduled old-room cleanup
 ```
 
 ---

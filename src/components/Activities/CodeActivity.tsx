@@ -72,10 +72,37 @@ export default function CodeActivity() {
       }
     };
 
+    // 4. Listen for sync requests (from late joiners)
+    const handleRequestCodeSync = (e: any) => {
+      if (ydocRef.current) {
+        // Send full state as an update
+        const state = Y.encodeStateAsUpdate(ydocRef.current);
+        let binary = '';
+        for (let i = 0; i < state.length; i++) {
+          binary += String.fromCharCode(state[i]);
+        }
+        const b64 = btoa(binary);
+        
+        // Only broadcast if we have something other than the empty doc
+        if (state.length > 2) {
+           window.dispatchEvent(new CustomEvent("broadcast_code", { 
+             detail: { update: b64, targetId: e.detail.fromId } 
+           }));
+        }
+      }
+    };
+
     window.addEventListener("receive_code", handleReceiveCode);
+    window.addEventListener("request_code_sync", handleRequestCodeSync);
+
+    // 5. Request sync when opening code activity
+    setTimeout(() => {
+      window.dispatchEvent(new CustomEvent("broadcast_request_code_sync"));
+    }, 1000);
 
     return () => {
       window.removeEventListener("receive_code", handleReceiveCode);
+      window.removeEventListener("request_code_sync", handleRequestCodeSync);
       if (bindingRef.current) bindingRef.current.destroy();
       doc.destroy();
     };

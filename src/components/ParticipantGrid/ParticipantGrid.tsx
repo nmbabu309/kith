@@ -45,7 +45,10 @@ function ParticipantTile({
             if (el && !el.srcObject) {
               const newStream = new MediaStream([track]);
               el.srcObject = newStream;
-              el.play().catch(e => console.warn("Autoplay blocked", e));
+              el.play().catch(e => {
+                console.warn("Autoplay blocked", e);
+                window.dispatchEvent(new CustomEvent("audio_blocked"));
+              });
             }
           }}
         />

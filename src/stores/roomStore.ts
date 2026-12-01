@@ -13,6 +13,16 @@ export interface ChatMessage {
   fileSize?: number;
 }
 
+export interface MusicState {
+  url: string;
+  playing: boolean;
+  time: number;
+  duration: number;
+  isLocalFile: boolean;
+  hostId: string | null;
+  seekTo?: number | null;
+}
+
 // ---- Store Shape ----
 
 interface RoomState {
@@ -20,6 +30,9 @@ interface RoomState {
   room: Room | null;
   participant: Participant | null;
   isInRoom: boolean;
+
+  // Music
+  musicState: MusicState;
 
   // Media
   isMuted: boolean;
@@ -44,6 +57,10 @@ interface RoomActions {
   setRoom: (room: Room, participant: Participant) => void;
   clearRoom: () => void;
   updateParticipants: (participants: Participant[]) => void;
+  removeParticipant: (participantId: string) => void;
+
+  // Music
+  setMusicState: (update: Partial<MusicState>) => void;
 
   // Media
   setMuted: (muted: boolean) => void;
@@ -71,6 +88,15 @@ const initialState: RoomState = {
   room: null,
   participant: null,
   isInRoom: false,
+  musicState: {
+    url: "",
+    playing: false,
+    time: 0,
+    duration: 0,
+    isLocalFile: false,
+    hostId: null,
+    seekTo: null,
+  },
   isMuted: false,
   isVideoOn: false,
   isScreenSharing: false,
@@ -105,6 +131,21 @@ export const useRoomStore = create<RoomState & RoomActions>((set, get) => ({
         room: { ...state.room, participants },
       };
     }),
+
+  removeParticipant: (participantId) =>
+    set((state) => {
+      if (!state.room) return state;
+      return {
+        room: {
+          ...state.room,
+          participants: state.room.participants.filter(p => p.id !== participantId)
+        }
+      };
+    }),
+
+  // ---- Music ----
+  setMusicState: (update) => 
+    set((state) => ({ musicState: { ...state.musicState, ...update } })),
 
   // ---- Media ----
 

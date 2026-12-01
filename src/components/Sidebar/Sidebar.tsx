@@ -1,15 +1,17 @@
 import { useRoomStore } from "@/stores/roomStore";
-import { Users, Copy, Check, Tv, Music, Pencil, Code2, MessageCircle } from "lucide-react";
+import { Users, Copy, Check, Tv, Music, Pencil, Code2, Play, Pause } from "lucide-react";
 import { useState } from "react";
 import type { ActivityType } from "@/types";
+import type { ActivitySyncService } from "@/services/activities/ActivitySyncService";
 
 interface SidebarProps {
   currentActivity?: ActivityType;
   onActivityChange?: (activity: ActivityType) => void;
+  activitySync?: ActivitySyncService | null;
 }
 
-export default function Sidebar({ currentActivity = "none", onActivityChange }: SidebarProps) {
-  const { room, participant } = useRoomStore();
+export default function Sidebar({ currentActivity = "none", onActivityChange, activitySync }: SidebarProps) {
+  const { room, participant, musicState, setMusicState } = useRoomStore();
   const [copied, setCopied] = useState(false);
 
   const activities: { id: ActivityType; label: string; icon: typeof Users }[] = [
@@ -82,6 +84,41 @@ export default function Sidebar({ currentActivity = "none", onActivityChange }: 
           ))}
         </div>
       </div>
+
+      {musicState.url && (
+        <div className="sidebar-mini-player" style={{
+          marginTop: "auto",
+          padding: "16px",
+          borderTop: "1px solid var(--border-color)",
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
+          background: "var(--bg-secondary)"
+        }}>
+          <div style={{ fontSize: "12px", fontWeight: "600", color: "var(--text-secondary)", display: "flex", alignItems: "center", gap: "6px" }}>
+            <Music size={12} /> NOW PLAYING
+          </div>
+          <div style={{ fontSize: "14px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {musicState.isLocalFile ? "Local File" : "YouTube Video"}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "4px" }}>
+            <div style={{ fontSize: "11px", color: "var(--text-secondary)" }}>
+              {Math.floor(musicState.time / 60)}:{(Math.floor(musicState.time) % 60).toString().padStart(2, "0")} / {Math.floor(musicState.duration / 60)}:{(Math.floor(musicState.duration) % 60).toString().padStart(2, "0")}
+            </div>
+            <button 
+              className="icon-btn"
+              style={{ padding: "4px" }}
+              onClick={() => {
+                const action = musicState.playing ? "pause" : "play";
+                activitySync?.broadcast("music", action, { time: musicState.time });
+                setMusicState({ playing: !musicState.playing });
+              }}
+            >
+              {musicState.playing ? <Pause size={16} /> : <Play size={16} />}
+            </button>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

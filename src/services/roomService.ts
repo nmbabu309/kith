@@ -162,6 +162,11 @@ export async function updateParticipantStatus(
   await sb().from("participants").update(updates).eq("id", participantId);
 }
 
+/** Presence heartbeat: refresh joined_at so other clients know we're still here. */
+export async function touchPresence(participantId: string): Promise<void> {
+  await sb().from("participants").update({ joined_at: new Date().toISOString() }).eq("id", participantId);
+}
+
 // ---- Helpers ----
 
 function mapParticipant(row: any): Participant {

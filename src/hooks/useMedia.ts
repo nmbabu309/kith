@@ -22,14 +22,19 @@ export function useMedia() {
 
   // ---- Initialize audio ----
 
-  const initAudio = useCallback(async (): Promise<MediaStream | null> => {
+  const initAudio = useCallback(async (deviceId?: string): Promise<MediaStream | null> => {
     try {
+      const audioConstraints: any = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      };
+      if (deviceId) {
+        audioConstraints.deviceId = { exact: deviceId };
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
+        audio: audioConstraints,
         video: false,
       });
       localStreamRef.current = stream;
@@ -42,7 +47,7 @@ export function useMedia() {
 
   // ---- Toggle mute ----
 
-  const toggleMute = useCallback(async () => {
+  const toggleMute = useCallback(async (deviceId?: string) => {
     const newMuted = !isMuted;
     setMuted(newMuted);
 
@@ -52,7 +57,7 @@ export function useMedia() {
       });
     } else if (!newMuted) {
       // First unmute — need to get mic access
-      const stream = await initAudio();
+      const stream = await initAudio(deviceId);
       if (!stream) {
         setMuted(true);
         return null;
@@ -68,14 +73,18 @@ export function useMedia() {
 
   // ---- Toggle video ----
 
-  const toggleVideo = useCallback(async () => {
+  const toggleVideo = useCallback(async (deviceId?: string) => {
     const newVideoOn = !isVideoOn;
     setVideoOn(newVideoOn);
 
     if (newVideoOn) {
       try {
+        const videoConstraints: any = true;
+        if (deviceId) {
+          videoConstraints.deviceId = { exact: deviceId };
+        }
         const videoStream = await navigator.mediaDevices.getUserMedia({
-          video: true,
+          video: videoConstraints,
         });
         const videoTrack = videoStream.getVideoTracks()[0];
 

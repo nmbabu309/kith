@@ -8,17 +8,24 @@ language plpgsql
 security definer
 as $$
 begin
-  -- Delete rooms that are older than 24 hours
-  -- Note: The participants table has 'on delete cascade', 
+  -- Delete rooms with no activity for 30 days.
+  -- Note: The participants table has 'on delete cascade',
   -- so all participants belonging to these rooms will also be automatically deleted.
+  -- Kith promises persistent rooms, so don't set this too aggressively.
   delete from public.rooms
-  where created_at < now() - interval '24 hours';
+  where created_at < now() - interval '30 days';
 end;
 $$;
 
+-- Unschedule safely (does nothing on first run when the job doesn't exist yet)
+do $$
+begin
+  perform cron.unschedule('cleanup-old-rooms-job');
+exception
+  when others then null;
+end $$;
+
 -- Schedule the cleanup job to run every hour
--- If a job with this name exists, unschedule it first to avoid duplicates
-select cron.unschedule('cleanup-old-rooms-job');
 select cron.schedule(
   'cleanup-old-rooms-job', -- Job name
   '0 * * * *',             -- Cron expression (Runs at minute 0 of every hour)

@@ -679,7 +679,7 @@ body {
 .bottom-bar {
   position: fixed;
   bottom: 0;
-  left: 0;
+  left: var(--sidebar-width);
   right: 0;
   height: var(--bottom-bar-height);
   background: linear-gradient(to top, var(--bg-primary) 80%, transparent);
