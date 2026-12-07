@@ -433,6 +433,8 @@ body {
   min-width: 0;
   height: 100%;
   position: relative;
+  container-type: inline-size;
+  container-name: room-main;
 }
 
 .room-header {
@@ -3210,4 +3212,283 @@ body {
   .device-picker-pill {
     padding: 7px 6px;
   }
+}
+
+/* ============================================
+   Adaptive Bottom Bar at Any Custom Window Size
+   ============================================ */
+@container room-main (max-width: 960px) {
+  .bottom-bar {
+    height: auto;
+    min-height: var(--bottom-bar-height);
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .bottom-bar-controls {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .control-btn {
+    min-width: 44px;
+    padding: 7px 8px;
+  }
+
+  .control-btn span {
+    display: none;
+  }
+
+  .device-picker-pill span {
+    max-width: 78px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@container room-main (max-width: 680px) {
+  .device-picker-pill span {
+    display: none;
+  }
+
+  .cmdk-trigger-btn span {
+    display: none;
+  }
+}
+
+/* ============================================
+   Whiteboard Error Fallback
+   ============================================ */
+.whiteboard-fallback {
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.whiteboard-fallback h3 {
+  color: var(--text-primary);
+  font-size: 16px;
+}
+
+.whiteboard-fallback p {
+  font-size: 13px;
+  max-width: 420px;
+}
+
+/* ============================================
+   Discord-Style Screen Share Stage & Controls
+   ============================================ */
+.discord-stream-stage {
+  margin: 14px 20px 6px;
+  border-radius: var(--radius-lg);
+  background: #07090d;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  min-height: 320px;
+  flex: 1 1 360px;
+  overflow: hidden;
+}
+
+.discord-stream-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  background: rgba(17, 20, 27, 0.94);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.discord-stream-header.floating {
+  cursor: grab;
+  user-select: none;
+  padding: 7px 10px;
+}
+
+.discord-stream-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.discord-stream-title strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.live-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+
+.live-dot-tiny {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ef4444;
+  flex-shrink: 0;
+}
+
+.discord-stream-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.stream-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.stream-action-btn.icon-only {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
+.stream-action-btn:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.stream-action-btn.stop-stream-btn {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.stream-action-btn.stop-stream-btn:hover {
+  background: #ef4444;
+  border-color: #ef4444;
+  color: #fff;
+}
+
+.stream-volume-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.stream-volume-slider {
+  width: 64px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.discord-stream-viewport {
+  flex: 1;
+  min-height: 0;
+  background: #000;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stream-hidden-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  padding: 24px;
+  text-align: center;
+}
+
+.stream-hidden-preview strong {
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.stream-hidden-preview span {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin-bottom: 4px;
+}
+
+.discord-stream-switcher {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.stream-thumb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.stream-thumb-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.room-content.stage-mode.has-screen-share .participant-grid {
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  padding: 10px 20px;
+  gap: 10px;
+}
+
+.room-content.stage-mode.has-screen-share .participant-tile {
+  aspect-ratio: 16 / 9;
+}
+
+.room-content.stage-mode.has-screen-share .tile-avatar-circle {
+  width: 44px;
+  height: 44px;
+  font-size: 18px;
 }

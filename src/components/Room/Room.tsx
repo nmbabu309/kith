@@ -1291,13 +1291,27 @@ export default function Room() {
   const otherParticipants =
     room?.participants.filter((p) => p.id !== participant?.id) || [];
 
-  const screenShares = Array.from(screenStreams.entries())
+  const remoteScreenShares = Array.from(screenStreams.entries())
     .filter(([id]) => otherParticipants.some((p) => p.id === id))
     .map(([id, stream]) => ({
       id,
       name: room?.participants.find((p) => p.id === id)?.displayName || "Someone",
       stream,
+      isLocal: false,
     }));
+
+  const screenShares =
+    isScreenSharing && screenStreamRef.current
+      ? [
+          ...remoteScreenShares,
+          {
+            id: participant?.id || "local-screen",
+            name: participant?.displayName || "You",
+            stream: screenStreamRef.current,
+            isLocal: true,
+          },
+        ]
+      : remoteScreenShares;
 
   const typingList = Array.from(typingPeers.values());
   const activeTheme = THEMES[themeIndex].id;
@@ -1633,7 +1647,19 @@ export default function Room() {
           </div>
         </header>
 
-        <div className={`room-content ${currentActivity === "none" ? "stage-mode" : ""}`}>
+        <div
+          className={`room-content ${currentActivity === "none" ? "stage-mode" : ""} ${
+            screenShares.length > 0 && currentActivity === "none" ? "has-screen-share" : ""
+          }`}
+        >
+          {currentActivity === "none" && screenShares.length > 0 && (
+            <FloatingScreenShare
+              shares={screenShares}
+              dockedAllowed={true}
+              onStopLocalShare={handleToggleScreenShare}
+            />
+          )}
+
           <ParticipantGrid
             participants={room?.participants || []}
             localParticipant={participant ?? undefined}
@@ -1923,7 +1949,13 @@ export default function Room() {
             </div>
           )}
 
-          <FloatingScreenShare shares={screenShares} />
+          {currentActivity !== "none" && (
+            <FloatingScreenShare
+              shares={screenShares}
+              dockedAllowed={false}
+              onStopLocalShare={handleToggleScreenShare}
+            />
+          )}
         </div>
 
         <div className="bottom-bar">

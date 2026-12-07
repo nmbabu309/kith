@@ -1,7 +1,37 @@
-import { useEffect, useMemo, useState } from "react";
+import { Component, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Tldraw, createTLStore, defaultShapeUtils, TLRecord } from "tldraw";
 import { getAssetUrls } from "@tldraw/assets/selfHosted";
 import "tldraw/tldraw.css";
+
+class WhiteboardErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: string | null }
+> {
+  state: { error: string | null } = { error: null };
+
+  static getDerivedStateFromError(err: Error) {
+    return { error: err?.message || "Whiteboard failed to initialize" };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="whiteboard-fallback">
+          <h3>Whiteboard couldn&apos;t load</h3>
+          <p>{this.state.error}</p>
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={() => this.setState({ error: null })}
+          >
+            Retry Whiteboard
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 // Only sync structural records, ignore ephemeral things like mouse pointers, cameras, and user instances
 const isShareable = (record: TLRecord) => {
@@ -117,13 +147,15 @@ export default function WhiteboardActivity() {
 
   return (
     <div className="whiteboard-activity" style={{ inset: 0, position: "absolute", width: "100%", height: "100%" }}>
-      <Tldraw
-        store={store}
-        assetUrls={assetUrls}
-        onMount={(editor) => {
-          editor.user.updateUserPreferences({ colorScheme: "dark" });
-        }}
-      />
+      <WhiteboardErrorBoundary>
+        <Tldraw
+          store={store}
+          assetUrls={assetUrls}
+          onMount={(editor) => {
+            editor.user.updateUserPreferences({ colorScheme: "dark" });
+          }}
+        />
+      </WhiteboardErrorBoundary>
     </div>
   );
 }

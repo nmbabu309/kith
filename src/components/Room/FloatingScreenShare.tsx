@@ -1,66 +1,263 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { Rnd } from "react-rnd";
-import { Maximize2, Minimize2, Volume2, VolumeX } from "lucide-react";
+import {
+  Maximize2,
+  Minimize2,
+  Volume2,
+  VolumeX,
+  PictureInPicture2,
+  Eye,
+  EyeOff,
+  Square,
+  Monitor,
+  Shrink,
+} from "lucide-react";
 
 export interface ScreenShareStream {
   id: string;
   name: string;
   stream: MediaStream;
+  isLocal?: boolean;
 }
 
 interface FloatingScreenShareProps {
   shares: ScreenShareStream[];
+  dockedAllowed?: boolean;
+  onStopLocalShare?: () => void;
 }
 
-export default function FloatingScreenShare({ shares }: FloatingScreenShareProps) {
-  const [isMinimized, setIsMinimized] = useState(true);
+export default function FloatingScreenShare({
+  shares,
+  dockedAllowed = true,
+  onStopLocalShare,
+}: FloatingScreenShareProps) {
+  const [preferredMode, setPreferredMode] = useState<"docked" | "floating">("docked");
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [isAudioMuted, setIsAudioMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [hideLocalPreview, setHideLocalPreview] = useState(false);
   const [streamStats, setStreamStats] = useState<string>("");
-  const [size, setSize] = useState({ width: 360, height: 260 });
-  const [position, setPosition] = useState({ x: 20, y: 20 });
+  const [size, setSize] = useState({ width: 440, height: 290 });
+  const [position, setPosition] = useState({ x: 24, y: 24 });
   const initialized = useRef(false);
+  const stageContainerRef = useRef<HTMLDivElement>(null);
+  const activeVideoRef = useRef<HTMLVideoElement | null>(null);
 
-  // Auto-pin the first share if none is pinned or the pinned one is gone
   useEffect(() => {
     if (shares.length > 0) {
       if (!pinnedId || !shares.find((s) => s.id === pinnedId)) {
-        setPinnedId(shares[0].id);
+        // Prefer remote share first if both local & remote exist
+        const remoteFirst = shares.find((s) => !s.isLocal) || shares[0];
+        setPinnedId(remoteFirst.id);
       }
     } else {
       setPinnedId(null);
+      setHideLocalPreview(false);
     }
   }, [shares, pinnedId]);
 
-  // Position it at the top right by default when first mounted
   useEffect(() => {
     if (!initialized.current && typeof window !== "undefined") {
       setPosition({
-        x: Math.max(20, window.innerWidth - 400),
-        y: 80,
+        x: Math.max(20, window.innerWidth - 470),
+        y: 76,
       });
       initialized.current = true;
     }
   }, []);
 
-  const pinnedShare = shares.find((s) => s.id === pinnedId) || shares[0];
-  const hasAudio = (pinnedShare?.stream.getAudioTracks().length ?? 0) > 0;
+  const handleNativePopOut = useCallback(async () => {
+    const video = activeVideoRef.current;
+    if (!video) return;
+    try {
+      if (document.pictureInPictureElement === video) {
+        await document.exitPictureInPicture();
+      } else if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === "function") {
+        await video.requestPictureInPicture();
+      }
+    } catch (err) {
+      console.warn("[ScreenShare] Picture-in-Picture unavailable:", err);
+    }
+  }, []);
 
+  const handleFullscreen = useCallback(async () => {
+    const el = stageContainerRef.current;
+    if (!el) return;
+    try {
+      if (document.fullscreenElement === el) {
+        await document.exitFullscreen();
+      } else {
+        await el.requestFullscreen();
+      }
+    } catch {
+      /* ignore fullscreen errors */
+    }
+  }, []);
+
+  const pinnedShare = shares.find((s) => s.id === pinnedId) || shares[0];
   if (shares.length === 0 || !pinnedShare) return null;
 
-  const toggleMaximize = () => {
-    if (isMinimized) {
-      setSize({ width: 880, height: 560 });
-      setPosition({
-        x: Math.max(0, (window.innerWidth - 880) / 2),
-        y: Math.max(0, (window.innerHeight - 560) / 2),
-      });
-      setIsMinimized(false);
-    } else {
-      setSize({ width: 360, height: 260 });
-      setIsMinimized(true);
-    }
-  };
+  const isLocal = Boolean(pinnedShare.isLocal);
+  const hasAudio = !isLocal && (pinnedShare.stream.getAudioTracks().length ?? 0) > 0;
+  const effectiveMode = dockedAllowed ? preferredMode : "floating";
+
+  const headerControls = (
+    <div className="discord-stream-actions">
+      {isLocal && (
+        <button
+          type="button"
+          className="stream-action-btn"
+          onClick={() => setHideLocalPreview((h) => !h)}
+          title={hideLocalPreview ? "Show local preview" : "Hide preview (avoid screen mirror)"}
+        >
+          {hideLocalPreview ? <Eye size={14} /> : <EyeOff size={14} />}
+          <span>{hideLocalPreview ? "Show Preview" : "Hide Preview"}</span>
+        </button>
+      )}
+
+      {hasAudio && (
+        <div className="stream-volume-group">
+          <button
+            type="button"
+            className="stream-action-btn icon-only"
+            onClick={() => setIsAudioMuted((m) => !m)}
+            title={isAudioMuted ? "Unmute stream audio" : "Mute stream audio"}
+          >
+            {isAudioMuted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={isAudioMuted ? 0 : volume}
+            onChange={(e) => {
+              const next = parseFloat(e.target.value);
+              setVolume(next);
+              setIsAudioMuted(next === 0);
+            }}
+            className="stream-volume-slider"
+            title={`Stream volume: ${Math.round((isAudioMuted ? 0 : volume) * 100)}%`}
+          />
+        </div>
+      )}
+
+      <button
+        type="button"
+        className="stream-action-btn icon-only"
+        onClick={handleNativePopOut}
+        title="Pop Out Separate OS Window (Picture-in-Picture)"
+      >
+        <PictureInPicture2 size={14} />
+      </button>
+
+      {dockedAllowed && (
+        <button
+          type="button"
+          className="stream-action-btn icon-only"
+          onClick={() =>
+            setPreferredMode((m) => (m === "docked" ? "floating" : "docked"))
+          }
+          title={
+            effectiveMode === "docked"
+              ? "Detach to floating mini-window"
+              : "Dock back to Stage"
+          }
+        >
+          {effectiveMode === "docked" ? <Shrink size={14} /> : <Monitor size={14} />}
+        </button>
+      )}
+
+      <button
+        type="button"
+        className="stream-action-btn icon-only"
+        onClick={handleFullscreen}
+        title="Fullscreen stream"
+      >
+        {effectiveMode === "docked" ? <Maximize2 size={14} /> : <Minimize2 size={14} />}
+      </button>
+
+      {isLocal && onStopLocalShare && (
+        <button
+          type="button"
+          className="stream-action-btn stop-stream-btn"
+          onClick={onStopLocalShare}
+          title="Stop Sharing Screen"
+        >
+          <Square size={12} fill="currentColor" />
+          <span>Stop</span>
+        </button>
+      )}
+    </div>
+  );
+
+  const switcherBar = shares.length > 1 && (
+    <div className="discord-stream-switcher">
+      {shares.map((share) => (
+        <button
+          key={share.id}
+          type="button"
+          className={`stream-thumb-btn ${pinnedShare.id === share.id ? "active" : ""}`}
+          onClick={() => setPinnedId(share.id)}
+        >
+          <span className="live-dot-tiny" />
+          <span>{share.isLocal ? "Your Screen" : share.name}</span>
+        </button>
+      ))}
+    </div>
+  );
+
+  const stageVideoBody = (
+    <div className="discord-stream-viewport">
+      {isLocal && hideLocalPreview ? (
+        <div className="stream-hidden-preview">
+          <Monitor size={32} />
+          <strong>You are streaming your screen live</strong>
+          <span>Preview paused to prevent mirror feedback</span>
+          <button
+            type="button"
+            className="stream-action-btn"
+            onClick={() => setHideLocalPreview(false)}
+          >
+            <Eye size={14} />
+            <span>Show Preview</span>
+          </button>
+        </div>
+      ) : (
+        <VideoPlayer
+          stream={pinnedShare.stream}
+          muted={isLocal || !hasAudio || isAudioMuted}
+          volume={volume}
+          videoRefOut={activeVideoRef}
+          onStatsChange={setStreamStats}
+          onAutoplayMuted={() => setIsAudioMuted(true)}
+        />
+      )}
+    </div>
+  );
+
+  if (effectiveMode === "docked") {
+    return (
+      <section
+        ref={stageContainerRef}
+        className="discord-stream-stage"
+        aria-label="Active screen share"
+      >
+        <div className="discord-stream-header">
+          <div className="discord-stream-title">
+            <span className="live-pill">LIVE</span>
+            <strong>
+              {isLocal ? "You are streaming" : `${pinnedShare.name}'s Screen`}
+            </strong>
+            {streamStats && <span className="screen-stats-pill">{streamStats}</span>}
+          </div>
+          {headerControls}
+        </div>
+        {stageVideoBody}
+        {switcherBar}
+      </section>
+    );
+  }
 
   return (
     <Rnd
@@ -72,157 +269,41 @@ export default function FloatingScreenShare({ shares }: FloatingScreenShareProps
         const h = parseInt(ref.style.height, 10);
         setSize({ width: w, height: h });
         setPosition(pos);
-        setIsMinimized(w <= 420);
       }}
-      minWidth={240}
-      minHeight={170}
+      minWidth={280}
+      minHeight={190}
       bounds=".room"
       className="floating-screen-share"
       dragHandleClassName="floating-header"
       style={{
         zIndex: 1000,
         backgroundColor: "var(--bg-secondary)",
-        borderRadius: "8px",
+        borderRadius: "10px",
         overflow: "hidden",
-        border: "1px solid var(--border)",
-        boxShadow: "0 10px 30px rgba(0,0,0,0.5)",
+        border: "1px solid var(--border-strong)",
+        boxShadow: "0 16px 40px rgba(0,0,0,0.65)",
         display: "flex",
         flexDirection: "column",
       }}
     >
-      <div
-        className="floating-header"
-        style={{
-          padding: "8px 12px",
-          backgroundColor: "var(--bg-tertiary)",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: "8px",
-          cursor: "grab",
-          userSelect: "none",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
-          <span
-            style={{
-              fontSize: "13px",
-              fontWeight: 600,
-              color: "var(--text-primary)",
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-            }}
-          >
-            {pinnedShare.name}&apos;s Screen
-          </span>
-          {streamStats && (
-            <span className="screen-stats-pill">{streamStats}</span>
-          )}
+      <div className="floating-header discord-stream-header floating">
+        <div className="discord-stream-title">
+          <span className="live-pill">LIVE</span>
+          <strong>
+            {isLocal ? "Your Stream" : `${pinnedShare.name}'s Screen`}
+          </strong>
+          {streamStats && <span className="screen-stats-pill">{streamStats}</span>}
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-          {hasAudio && (
-            <button
-              onClick={() => setIsAudioMuted((m) => !m)}
-              title={isAudioMuted ? "Unmute stream audio" : "Mute stream audio"}
-              style={{
-                background: "none",
-                border: "none",
-                color: isAudioMuted ? "var(--danger)" : "var(--text-secondary)",
-                cursor: "pointer",
-                display: "flex",
-              }}
-            >
-              {isAudioMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-            </button>
-          )}
-          <button
-            onClick={toggleMaximize}
-            title={isMinimized ? "Expand" : "Minimize"}
-            style={{
-              background: "none",
-              border: "none",
-              color: "var(--text-secondary)",
-              cursor: "pointer",
-              display: "flex",
-            }}
-          >
-            {isMinimized ? <Maximize2 size={14} /> : <Minimize2 size={14} />}
-          </button>
-        </div>
+        {headerControls}
       </div>
 
       <div
+        ref={stageContainerRef}
         className="floating-content"
-        style={{ display: "flex", flexDirection: "column", flex: 1, overflow: "hidden" }}
+        style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}
       >
-        <div
-          className="floating-main-video"
-          style={{ flex: 1, backgroundColor: "#000", position: "relative" }}
-        >
-          <VideoPlayer
-            stream={pinnedShare.stream}
-            muted={!hasAudio || isAudioMuted}
-            onStatsChange={setStreamStats}
-            onAutoplayMuted={() => setIsAudioMuted(true)}
-          />
-        </div>
-
-        {shares.length > 1 && (
-          <div
-            className="floating-thumbnails"
-            style={{
-              display: "flex",
-              gap: "8px",
-              padding: "8px",
-              backgroundColor: "var(--bg-tertiary)",
-              overflowX: "auto",
-              minHeight: "80px",
-            }}
-          >
-            {shares.map((share) => (
-              <div
-                key={share.id}
-                className={`thumbnail ${pinnedId === share.id ? "active" : ""}`}
-                style={{
-                  width: "80px",
-                  height: "60px",
-                  cursor: "pointer",
-                  border:
-                    pinnedId === share.id
-                      ? "2px solid var(--accent)"
-                      : "2px solid transparent",
-                  borderRadius: "4px",
-                  flexShrink: 0,
-                  position: "relative",
-                  overflow: "hidden",
-                  backgroundColor: "#000",
-                }}
-                onClick={() => setPinnedId(share.id)}
-              >
-                <VideoPlayer stream={share.stream} muted />
-                <div
-                  style={{
-                    position: "absolute",
-                    bottom: 0,
-                    left: 0,
-                    right: 0,
-                    fontSize: "10px",
-                    background: "rgba(0,0,0,0.6)",
-                    padding: "2px 4px",
-                    color: "#fff",
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    textAlign: "center",
-                  }}
-                >
-                  {share.name}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
+        {stageVideoBody}
+        {switcherBar}
       </div>
     </Rnd>
   );
@@ -231,11 +312,15 @@ export default function FloatingScreenShare({ shares }: FloatingScreenShareProps
 function VideoPlayer({
   stream,
   muted = true,
+  volume = 1,
+  videoRefOut,
   onStatsChange,
   onAutoplayMuted,
 }: {
   stream: MediaStream;
   muted?: boolean;
+  volume?: number;
+  videoRefOut?: React.MutableRefObject<HTMLVideoElement | null>;
   onStatsChange?: (label: string) => void;
   onAutoplayMuted?: () => void;
 }) {
@@ -243,19 +328,28 @@ function VideoPlayer({
 
   useEffect(() => {
     const video = videoRef.current;
+    if (videoRefOut) videoRefOut.current = video;
     if (!video || !stream) return;
     video.srcObject = stream;
     video.muted = muted;
+    video.volume = volume;
 
     video.play().catch(() => {
-      // If unmuted autoplay is blocked, start muted and let user unmute.
       if (!muted) {
         video.muted = true;
         onAutoplayMuted?.();
         video.play().catch(() => {});
       }
     });
-  }, [stream, muted]);
+  }, [stream, muted, volume, videoRefOut, onAutoplayMuted]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video) {
+      video.volume = volume;
+      video.muted = muted;
+    }
+  }, [volume, muted]);
 
   useEffect(() => {
     if (!onStatsChange) return;
@@ -286,7 +380,7 @@ function VideoPlayer({
       autoPlay
       playsInline
       muted={muted}
-      style={{ width: "100%", height: "100%", objectFit: "contain" }}
+      style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
     />
   );
 }
