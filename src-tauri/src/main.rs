@@ -1,8 +1,11 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::State;
 
-use enigo::{KeyboardControllable, Key, MouseControllable, MouseButton};
+#[cfg(feature = "remote-control")]
+use enigo::{Key, KeyboardControllable, MouseButton, MouseControllable};
 
 // =====================
 // Types
@@ -42,12 +45,13 @@ impl Default for ScreenCaptureState {
     }
 }
 
+#[cfg(feature = "remote-control")]
 pub struct EnigoState {
     pub enigo: Mutex<enigo::Enigo>,
 }
 
 // =====================
-// Remote Control Commands
+// Commands
 // =====================
 
 #[tauri::command]
@@ -65,7 +69,6 @@ fn get_screens() -> Result<Vec<ScreenInfo>, String> {
 fn start_screen_capture(
     state: State<'_, ScreenCaptureState>,
 ) -> Result<(), String> {
-    // For now this just flips the flag. Real capture happens in browser via getDisplayMedia.
     if let Ok(mut is_capturing) = state.is_capturing.lock() {
         *is_capturing = true;
     }
@@ -82,9 +85,13 @@ fn stop_screen_capture(
     Ok(())
 }
 
+#[cfg(feature = "remote-control")]
 #[tauri::command]
 fn send_input_event(event: RemoteInputEvent, state: State<'_, EnigoState>) -> Result<(), String> {
-    let mut enigo = state.enigo.lock().unwrap();
+    let mut enigo = state
+        .enigo
+        .lock()
+        .map_err(|_| "Input controller lock poisoned".to_string())?;
 
     match event {
         RemoteInputEvent::MouseMove { x, y } => {
@@ -116,6 +123,13 @@ fn send_input_event(event: RemoteInputEvent, state: State<'_, EnigoState>) -> Re
     Ok(())
 }
 
+#[cfg(not(feature = "remote-control"))]
+#[tauri::command]
+fn send_input_event(_event: RemoteInputEvent) -> Result<(), String> {
+    Err("Remote control is disabled in this release".to_string())
+}
+
+#[cfg(feature = "remote-control")]
 fn parse_button(button: &str) -> MouseButton {
     match button {
         "right" => MouseButton::Right,
@@ -124,18 +138,20 @@ fn parse_button(button: &str) -> MouseButton {
     }
 }
 
+#[cfg(feature = "remote-control")]
 fn parse_key(key: &str) -> Option<Key> {
-    if key.len() == 1 {
-        return Key::Layout(key.chars().next().unwrap()).into();
+    let mut chars = key.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        return Some(Key::Layout(ch));
     }
     match key.to_lowercase().as_str() {
-        "enter" => Key::Return.into(),
-        "backspace" => Key::Backspace.into(),
-        "shift" => Key::Shift.into(),
-        "control" => Key::Control.into(),
-        "alt" => Key::Alt.into(),
-        "escape" => Key::Escape.into(),
-        "space" => Key::Space.into(),
+        "enter" => Some(Key::Return),
+        "backspace" => Some(Key::Backspace),
+        "shift" => Some(Key::Shift),
+        "control" => Some(Key::Control),
+        "alt" => Some(Key::Alt),
+        "escape" => Some(Key::Escape),
+        "space" => Some(Key::Space),
         _ => None,
     }
 }
@@ -145,10 +161,16 @@ fn parse_key(key: &str) -> Option<Key> {
 // =====================
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(ScreenCaptureState::default())
-        .manage(EnigoState { enigo: Mutex::new(enigo::Enigo::new()) })
-        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_shell::init());
+
+    #[cfg(feature = "remote-control")]
+    let builder = builder.manage(EnigoState {
+        enigo: Mutex::new(enigo::Enigo::new()),
+    });
+
+    builder
         .invoke_handler(tauri::generate_handler![
             get_screens,
             start_screen_capture,

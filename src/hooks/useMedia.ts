@@ -1,6 +1,11 @@
 import { useCallback, useRef, useEffect } from "react";
 import { useRoomStore } from "@/stores/roomStore";
 import { updateParticipantStatus } from "@/services/roomService";
+import type { ScreenShareOptions } from "@/types";
+import {
+  buildDisplayVideoConstraints,
+  DEFAULT_SCREEN_SHARE_OPTIONS,
+} from "@/services/webrtc/screenShareConfig";
 
 /**
  * Centralized media stream management hook.
@@ -117,13 +122,39 @@ export function useMedia() {
 
   // ---- Toggle screen share ----
 
-  const toggleScreenShare = useCallback(async () => {
+  const toggleScreenShare = useCallback(async (options: ScreenShareOptions = DEFAULT_SCREEN_SHARE_OPTIONS) => {
     if (!isScreenSharing) {
       try {
-        const stream = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
-          audio: false,
-        });
+        const videoConstraints = buildDisplayVideoConstraints(options);
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getDisplayMedia({
+            video: videoConstraints,
+            audio: options.audio
+              ? {
+                  echoCancellation: false,
+                  noiseSuppression: false,
+                  autoGainControl: false,
+                }
+              : false,
+          });
+        } catch (err) {
+          // Some environments reject audio constraints on getDisplayMedia; retry video-only.
+          if (options.audio) {
+            stream = await navigator.mediaDevices.getDisplayMedia({
+              video: videoConstraints,
+              audio: false,
+            });
+          } else {
+            throw err;
+          }
+        }
+
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack && "contentHint" in videoTrack) {
+          videoTrack.contentHint = options.contentMode;
+        }
+
         screenStreamRef.current = stream;
         setScreenSharing(true);
 
@@ -134,7 +165,7 @@ export function useMedia() {
         }
 
         // Auto-stop when user clicks browser's "Stop sharing" button
-        stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+        videoTrack?.addEventListener("ended", () => {
           screenStreamRef.current = null;
           setScreenSharing(false);
           if (participant) {
@@ -165,6 +196,23 @@ export function useMedia() {
     }
   }, [isScreenSharing, participant, setScreenSharing]);
 
+  const updateScreenShareQuality = useCallback(async (options: ScreenShareOptions) => {
+    const stream = screenStreamRef.current;
+    if (!stream) return;
+    const videoTrack = stream.getVideoTracks()[0];
+    if (!videoTrack) return;
+
+    if ("contentHint" in videoTrack) {
+      videoTrack.contentHint = options.contentMode;
+    }
+
+    try {
+      await videoTrack.applyConstraints(buildDisplayVideoConstraints(options));
+    } catch {
+      // Some capture sources ignore live constraint updates; bitrate tuning still applies.
+    }
+  }, []);
+
   // ---- Cleanup all streams ----
 
   const cleanup = useCallback(() => {
@@ -192,6 +240,7 @@ export function useMedia() {
     toggleMute,
     toggleVideo,
     toggleScreenShare,
+    updateScreenShareQuality,
     cleanup,
   };
 }

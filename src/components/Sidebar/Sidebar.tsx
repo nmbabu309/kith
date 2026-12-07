@@ -1,5 +1,6 @@
 import { useRoomStore } from "@/stores/roomStore";
-import { Users, Copy, Check, Tv, Music, Pencil, Code2, Play, Pause } from "lucide-react";
+import { setRoomLocked } from "@/services/roomService";
+import { Users, Copy, Check, Tv, Music, Pencil, Code2, Play, Pause, Lock, Unlock } from "lucide-react";
 import { useState } from "react";
 import type { ActivityType } from "@/types";
 import type { ActivitySyncService } from "@/services/activities/ActivitySyncService";
@@ -11,8 +12,29 @@ interface SidebarProps {
 }
 
 export default function Sidebar({ currentActivity = "none", onActivityChange, activitySync }: SidebarProps) {
-  const { room, participant, musicState, setMusicState } = useRoomStore();
+  const { room, participant, musicState, setMusicState, setRoom } = useRoomStore();
   const [copied, setCopied] = useState(false);
+  const [lockPending, setLockPending] = useState(false);
+
+  const isOwner = participant?.role === "owner";
+  const isLocked = Boolean(room?.settings.isLocked);
+
+  const toggleLock = async () => {
+    if (!room || !participant || !isOwner || lockPending) return;
+    const nextLocked = !isLocked;
+    setLockPending(true);
+    try {
+      await setRoomLocked(room.id, nextLocked);
+      setRoom(
+        { ...room, settings: { ...room.settings, isLocked: nextLocked } },
+        participant
+      );
+    } catch (err) {
+      console.error("Failed to update room lock:", err);
+    } finally {
+      setLockPending(false);
+    }
+  };
 
   const activities: { id: ActivityType; label: string; icon: typeof Users }[] = [
     { id: "none", label: "Room", icon: Users },
@@ -36,7 +58,20 @@ export default function Sidebar({ currentActivity = "none", onActivityChange, ac
       </div>
 
       <div className="room-info">
-        <h3>{room?.name || "Room"}</h3>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+          <h3>{room?.name || "Room"}</h3>
+          {isOwner && (
+            <button
+              className="copy-btn"
+              onClick={toggleLock}
+              disabled={lockPending}
+              title={isLocked ? "Room locked (click to unlock)" : "Lock room (block new joins)"}
+              style={{ color: isLocked ? "var(--warning)" : undefined }}
+            >
+              {isLocked ? <Lock size={14} /> : <Unlock size={14} />}
+            </button>
+          )}
+        </div>
         <div className="room-code">
           <span className="code-text">{room?.id || "---"}</span>
           <button className="copy-btn" onClick={copyRoomId} title="Copy room ID">

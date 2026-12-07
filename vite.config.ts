@@ -10,16 +10,25 @@ export default defineConfig(async () => {
         "@": path.resolve(__dirname, "./src"),
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            react: ["react", "react-dom", "zustand"],
+            supabase: ["@supabase/supabase-js"],
+            monaco: ["@monaco-editor/react", "monaco-editor"],
+            tldraw: ["tldraw"],
+            yjs: ["yjs", "y-monaco"],
+          },
+        },
+      },
+    },
     // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
-    //
-    // 1. prevent vite from obscuring rust errors
     clearScreen: false,
-    // 2. tauri expects a fixed port (see src-tauri/tauri.conf.json devUrl)
     server: {
       port: 1421,
       strictPort: true,
       watch: {
-        // 3. tell vite to ignore watching `src-tauri`
         ignored: ["**/src-tauri/**"],
       },
     },

@@ -1,23 +1,37 @@
 -- Enable the pg_cron extension if it's not already enabled
 create extension if not exists pg_cron;
 
--- Create a function to clean up old rooms
+-- Clean up rooms inactive for 30 days (based on last_active_at, not created_at)
 create or replace function public.cleanup_old_rooms()
 returns void
 language plpgsql
 security definer
+set search_path = ''
 as $$
 begin
-  -- Delete rooms with no activity for 30 days.
-  -- Note: The participants table has 'on delete cascade',
-  -- so all participants belonging to these rooms will also be automatically deleted.
-  -- Kith promises persistent rooms, so don't set this too aggressively.
   delete from public.rooms
-  where created_at < now() - interval '30 days';
+  where last_active_at < now() - interval '30 days';
 end;
 $$;
 
--- Unschedule safely (does nothing on first run when the job doesn't exist yet)
+revoke all on function public.cleanup_old_rooms() from PUBLIC, anon, authenticated;
+
+-- Clean up crashed/stale participants across all rooms (>5 minutes without heartbeat)
+create or replace function public.sweep_all_stale_participants()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.participants
+  where last_seen_at < now() - interval '5 minutes';
+end;
+$$;
+
+revoke all on function public.sweep_all_stale_participants() from PUBLIC, anon, authenticated;
+
+-- Unschedule safely
 do $$
 begin
   perform cron.unschedule('cleanup-old-rooms-job');
@@ -25,9 +39,23 @@ exception
   when others then null;
 end $$;
 
--- Schedule the cleanup job to run every hour
+do $$
+begin
+  perform cron.unschedule('sweep-stale-participants-job');
+exception
+  when others then null;
+end $$;
+
+-- Schedule room cleanup hourly
 select cron.schedule(
-  'cleanup-old-rooms-job', -- Job name
-  '0 * * * *',             -- Cron expression (Runs at minute 0 of every hour)
-  'select public.cleanup_old_rooms();' -- Command to execute
+  'cleanup-old-rooms-job',
+  '0 * * * *',
+  'select public.cleanup_old_rooms();'
+);
+
+-- Schedule stale participant sweep every 5 minutes
+select cron.schedule(
+  'sweep-stale-participants-job',
+  '*/5 * * * *',
+  'select public.sweep_all_stale_participants();'
 );

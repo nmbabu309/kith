@@ -25,6 +25,17 @@ export interface Room {
   createdAt: number;
 }
 
+export type ScreenShareQuality = "720p" | "1080p" | "original";
+export type ScreenShareFps = 30 | 60;
+export type ScreenShareContentMode = "detail" | "motion";
+
+export interface ScreenShareOptions {
+  quality: ScreenShareQuality;
+  fps: ScreenShareFps;
+  audio: boolean;
+  contentMode: ScreenShareContentMode;
+}
+
 export type ActivityType = "none" | "watch" | "music" | "whiteboard" | "code" | "game";
 
 export interface ActivityState {

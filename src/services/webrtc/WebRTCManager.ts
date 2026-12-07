@@ -1,4 +1,9 @@
 import { SupabaseSignalingService } from "../signaling/SupabaseSignalingService";
+import type { ScreenShareOptions } from "@/types";
+import {
+  DEFAULT_SCREEN_SHARE_OPTIONS,
+  SCREEN_QUALITY_PRESETS,
+} from "./screenShareConfig";
 
 interface PeerCallbacks {
   /** kind: "main" = mic/camera (+aux music audio), "screen" = dedicated screen share */
@@ -7,12 +12,33 @@ interface PeerCallbacks {
   onDataMessage?: (peerId: string, data: string | ArrayBuffer) => void;
 }
 
-const ICE_SERVERS: RTCConfiguration = {
-  iceServers: [
+function buildIceServers(): RTCConfiguration {
+  const iceServers: RTCIceServer[] = [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" },
-  ],
-};
+  ];
+
+  const turnUrlsRaw = import.meta.env.VITE_TURN_URLS || import.meta.env.VITE_TURN_URL;
+  const turnUsername = import.meta.env.VITE_TURN_USERNAME;
+  const turnCredential = import.meta.env.VITE_TURN_CREDENTIAL;
+
+  if (turnUrlsRaw) {
+    const urls = String(turnUrlsRaw)
+      .split(",")
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (urls.length > 0) {
+      const server: RTCIceServer = { urls };
+      if (turnUsername) server.username = turnUsername;
+      if (turnCredential) server.credential = turnCredential;
+      iceServers.push(server);
+    }
+  }
+
+  return { iceServers };
+}
+
+const ICE_SERVERS: RTCConfiguration = buildIceServers();
 
 // Backpressure thresholds for bulk sends (file transfer)
 export const DC_HIGH_WATER = 4 * 1024 * 1024;
@@ -24,7 +50,7 @@ interface NegotiationState {
   isSettingRemoteAnswerPending: boolean;
 }
 
-type TrackKind = "audio" | "video" | "aux_audio" | "screen";
+type TrackKind = "audio" | "video" | "aux_audio" | "screen" | "screen_audio";
 
 interface PeerContext {
   pc: RTCPeerConnection;
@@ -40,12 +66,15 @@ export class WebRTCManager {
   private peers: Map<string, PeerContext> = new Map();
   private localStream: MediaStream | null = null;
   private screenStream: MediaStream | null = null;
+  private screenAssocStream: MediaStream = new MediaStream();
+  private screenShareOptions: ScreenShareOptions = DEFAULT_SCREEN_SHARE_OPTIONS;
   private auxAudioStream: MediaStream | null = null;
   private callbacks: PeerCallbacks | null = null;
   private myId: string = "";
   private unsubscribe: (() => void) | null = null;
-  // peerId -> stream ids classified as the peer's "main" stream
+  // peerId -> stream ids classified as the peer's "main" or "screen" stream
   private mainStreamIds: Map<string, Set<string>> = new Map();
+  private remoteScreenStreamIds: Map<string, Set<string>> = new Map();
 
   constructor(signaling: SupabaseSignalingService) {
     this.signaling = signaling;
@@ -65,10 +94,28 @@ export class WebRTCManager {
     });
   }
 
-  setScreenStream(stream: MediaStream | null) {
+  setScreenStream(stream: MediaStream | null, options?: ScreenShareOptions) {
     this.screenStream = stream;
+    if (options) {
+      this.screenShareOptions = options;
+    }
     this.peers.forEach((ctx) => {
       this.replaceTrackSlot(ctx, stream, "screen");
+      this.replaceTrackSlot(ctx, stream, "screen_audio");
+      const screenSender = ctx.senders.get("screen");
+      if (screenSender && stream) {
+        this.applyScreenSenderParameters(screenSender);
+      }
+    });
+  }
+
+  setScreenShareOptions(options: ScreenShareOptions) {
+    this.screenShareOptions = options;
+    this.peers.forEach((ctx) => {
+      const screenSender = ctx.senders.get("screen");
+      if (screenSender) {
+        this.applyScreenSenderParameters(screenSender);
+      }
     });
   }
 
@@ -201,6 +248,7 @@ export class WebRTCManager {
           this.sendSignal(peerId, {
             type: pc.localDescription.type,
             sdp: pc.localDescription.toJSON(),
+            screenStreamId: this.screenAssocStream.id,
           });
         }
       } catch (err) {
@@ -283,6 +331,9 @@ export class WebRTCManager {
       this.screenStream.getVideoTracks().forEach((t) =>
         this.setOutgoingTrack(ctx, t, "screen")
       );
+      this.screenStream.getAudioTracks().forEach((t) =>
+        this.setOutgoingTrack(ctx, t, "screen_audio")
+      );
     }
     if (this.auxAudioStream && this.localStream) {
       this.auxAudioStream.getAudioTracks().forEach((t) =>
@@ -322,12 +373,12 @@ export class WebRTCManager {
   }
 
   private addNewSender(ctx: PeerContext, track: MediaStreamTrack, kind: TrackKind) {
-    // Screen gets its own synthetic MediaStream so the receiving side sees a
-    // distinct stream object and can separate camera vs screen reliably.
+    // Screen video & screen audio share a dedicated synthetic MediaStream so
+    // the receiving side sees one distinct stream object for the screen share.
     // Aux music audio joins the main stream so it plays in the same tile audio.
     let assoc: MediaStream;
-    if (kind === "screen") {
-      assoc = new MediaStream([track]);
+    if (kind === "screen" || kind === "screen_audio") {
+      assoc = this.screenAssocStream;
     } else if (kind === "aux_audio" && this.localStream) {
       assoc = this.localStream;
     } else if (this.localStream && this.localStream.getTracks().includes(track)) {
@@ -339,21 +390,68 @@ export class WebRTCManager {
     try {
       const sender = ctx.pc.addTrack(track, assoc);
       ctx.senders.set(kind, sender);
+      if (kind === "screen") {
+        this.preferScreenCodec(ctx.pc, sender);
+        this.applyScreenSenderParameters(sender);
+      }
       // addTrack triggers onnegotiationneeded automatically — nothing to do.
     } catch (err) {
       console.error(`[WebRTC] addTrack(${kind}) failed:`, err);
     }
   }
 
+  private preferScreenCodec(pc: RTCPeerConnection, sender: RTCRtpSender) {
+    try {
+      const transceiver = pc.getTransceivers().find((t) => t.sender === sender);
+      const caps = RTCRtpSender.getCapabilities?.("video");
+      if (!transceiver || !caps || !("setCodecPreferences" in transceiver)) return;
+
+      // Prefer AV1 / VP9 / H264 over VP8 for sharper screen text and gradients
+      const preferredOrder = ["video/AV1", "video/VP9", "video/H264", "video/VP8"];
+      const sorted = [...caps.codecs].sort((a, b) => {
+        const ia = preferredOrder.indexOf(a.mimeType);
+        const ib = preferredOrder.indexOf(b.mimeType);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      });
+      transceiver.setCodecPreferences(sorted);
+    } catch {
+      /* setCodecPreferences unsupported on some WebViews */
+    }
+  }
+
+  private applyScreenSenderParameters(sender: RTCRtpSender) {
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      const preset = SCREEN_QUALITY_PRESETS[this.screenShareOptions.quality];
+      params.encodings[0].maxBitrate = preset.maxBitrate;
+      params.encodings[0].maxFramerate = this.screenShareOptions.fps;
+      params.degradationPreference =
+        this.screenShareOptions.contentMode === "detail"
+          ? "maintain-resolution"
+          : "balanced";
+      sender.setParameters(params).catch(() => {});
+    } catch {
+      /* ignore unsupported parameter fields */
+    }
+  }
+
   /**
    * Decide whether an incoming stream is the peer's mic/camera ("main") or a
    * dedicated screen share ("screen"). Evaluated once per stream id:
-   *   - carries audio            -> main
-   *   - seen before as main      -> main
-   *   - we already have a main   -> screen
-   *   - first stream from a peer -> main
+   *   - explicitly signaled screenStreamId -> screen
+   *   - carries audio                      -> main
+   *   - seen before as main                -> main
+   *   - we already have a main             -> screen
+   *   - first stream from a peer           -> main
    */
   private classifyStream(peerId: string, stream: MediaStream): "main" | "screen" {
+    if (this.remoteScreenStreamIds.get(peerId)?.has(stream.id)) {
+      return "screen";
+    }
+
     let ids = this.mainStreamIds.get(peerId);
     if (!ids) {
       ids = new Set();
@@ -383,6 +481,14 @@ export class WebRTCManager {
     if (!signal || !signal.type) return;
 
     if (signal.type === "offer" || signal.type === "answer") {
+      if (signal.screenStreamId) {
+        let set = this.remoteScreenStreamIds.get(fromId);
+        if (!set) {
+          set = new Set();
+          this.remoteScreenStreamIds.set(fromId, set);
+        }
+        set.add(signal.screenStreamId);
+      }
       const description = new RTCSessionDescription(signal.sdp);
       let ctx = this.peers.get(fromId);
       if (!ctx) {
@@ -414,6 +520,7 @@ export class WebRTCManager {
             this.sendSignal(fromId, {
               type: pc.localDescription.type,
               sdp: pc.localDescription.toJSON(),
+              screenStreamId: this.screenAssocStream.id,
             });
           }
         }
@@ -460,6 +567,7 @@ export class WebRTCManager {
     }
     this.peers.delete(peerId);
     this.mainStreamIds.delete(peerId);
+    this.remoteScreenStreamIds.delete(peerId);
     this.callbacks?.onPeerDisconnected(peerId);
   }
 
@@ -473,6 +581,7 @@ export class WebRTCManager {
     });
     this.peers.clear();
     this.mainStreamIds.clear();
+    this.remoteScreenStreamIds.clear();
     this.localStream = null;
     this.screenStream = null;
     this.callbacks = null;

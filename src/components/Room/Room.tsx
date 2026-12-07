@@ -1,5 +1,5 @@
 import { useEffect, useRef, useCallback, useState } from "react";
-import type { ActivityType } from "@/types";
+import type { ActivityType, ScreenShareOptions } from "@/types";
 import { useRoomStore } from "@/stores/roomStore";
 import Sidebar from "@/components/Sidebar/Sidebar";
 import ParticipantGrid from "@/components/ParticipantGrid/ParticipantGrid";
@@ -10,13 +10,13 @@ import WhiteboardActivity from "@/components/Activities/WhiteboardActivity";
 import CodeActivity from "@/components/Activities/CodeActivity";
 import GlobalMusicPlayer from "@/components/Room/GlobalMusicPlayer";
 import FloatingScreenShare from "./FloatingScreenShare";
+import ScreenShareControls from "./ScreenShareControls";
 import {
   Mic,
   MicOff,
   Video,
   VideoOff,
   MonitorUp,
-  MonitorOff,
   Users,
   MessageSquare,
   Copy,
@@ -27,15 +27,20 @@ import {
 } from "lucide-react";
 import InlineDevicePicker from "@/components/Room/InlineDevicePicker";
 import { SupabaseSignalingService } from "@/services/signaling/SupabaseSignalingService";
-import { getSupabaseClient } from "@/lib/supabase";
+import { getAccessToken, getSupabaseClient } from "@/lib/supabase";
 import {
   createRoom as createRoomSvc,
   joinRoom as joinRoomSvc,
   leaveRoom as leaveRoomSvc,
   fetchRoom,
   touchPresence,
+  cleanupStaleParticipants,
 } from "@/services/roomService";
 import { WebRTCManager } from "@/services/webrtc/WebRTCManager";
+import {
+  loadSavedScreenShareOptions,
+  saveScreenShareOptions,
+} from "@/services/webrtc/screenShareConfig";
 import { ActivitySyncService } from "@/services/activities/ActivitySyncService";
 import { useMedia } from "@/hooks/useMedia";
 
@@ -110,6 +115,9 @@ export default function Room() {
   const [audioInputId, setAudioInputId] = useState<string>("");
   const [audioOutputId, setAudioOutputId] = useState<string>("");
   const [videoInputId, setVideoInputId] = useState<string>("");
+  const [screenOptions, setScreenOptions] = useState<ScreenShareOptions>(() =>
+    loadSavedScreenShareOptions()
+  );
 
   const signalingRef = useRef<SupabaseSignalingService | null>(null);
   const webrtcRef = useRef<WebRTCManager | null>(null);
@@ -124,6 +132,7 @@ export default function Room() {
     toggleMute,
     toggleVideo,
     toggleScreenShare,
+    updateScreenShareQuality,
     cleanup: cleanupMedia,
   } = useMedia();
 
@@ -391,6 +400,10 @@ export default function Room() {
     if (!isInRoom || !participant) return;
 
     const participantId = participant.id;
+    let cachedAccessToken: string | null = null;
+    getAccessToken().then((t) => {
+      cachedAccessToken = t;
+    }).catch(() => {});
 
     const handleBeforeUnload = () => {
       // Use sendBeacon-style keepalive fetch for reliable cleanup on tab close.
@@ -399,14 +412,15 @@ export default function Room() {
         import.meta.env.VITE_SUPABASE_URL || localStorage.getItem("kith-supabase-url");
       const supabaseKey =
         import.meta.env.VITE_SUPABASE_ANON_KEY || localStorage.getItem("kith-supabase-key");
-      if (supabaseUrl && supabaseKey && participantId) {
+      const bearer = cachedAccessToken || supabaseKey;
+      if (supabaseUrl && supabaseKey && bearer && participantId) {
         const url = `${supabaseUrl}/rest/v1/participants?id=eq.${participantId}`;
         // sendBeacon doesn't support DELETE, so we use fetch with keepalive
         fetch(url, {
           method: "DELETE",
           headers: {
             "apikey": supabaseKey,
-            "Authorization": `Bearer ${supabaseKey}`,
+            "Authorization": `Bearer ${bearer}`,
             "Content-Type": "application/json",
           },
           keepalive: true,
@@ -424,23 +438,23 @@ export default function Room() {
   }, [isInRoom, participant?.id]);
 
   // ---- Presence heartbeat + ghost sweep ----
-  // Every client refreshes its row once a minute. If we see a peer whose
-  // row hasn't been refreshed in >3 minutes (crash, sleep, lost tab),
-  // we delete it so the participant list self-heals.
+  // Every client refreshes its row once a minute. If any peer row hasn't
+  // refreshed in >3 minutes (crash, sleep, lost tab), ask the server RPC to
+  // sweep stale rows for this room so the participant list self-heals.
   useEffect(() => {
-    if (!isInRoom || !participant) return;
+    if (!isInRoom || !participant || !room?.id) return;
     const myId = participant.id;
+    const roomId = room.id;
     const GHOST_AFTER_MS = 3 * 60 * 1000;
 
     const sweepGhosts = () => {
       const store = useRoomStore.getState();
       const current = store.room?.participants || [];
-      for (const p of current) {
-        if (p.id === myId) continue;
-        if (Date.now() - p.joinedAt > GHOST_AFTER_MS) {
-          leaveRoomSvc(p.id).catch(() => {});
-          store.removeParticipant(p.id);
-        }
+      const hasStale = current.some(
+        (p) => p.id !== myId && Date.now() - p.joinedAt > GHOST_AFTER_MS
+      );
+      if (hasStale) {
+        cleanupStaleParticipants(roomId).catch(() => {});
       }
     };
 
@@ -453,7 +467,7 @@ export default function Room() {
     }, 60_000);
 
     return () => clearInterval(interval);
-  }, [isInRoom, participant?.id]);
+  }, [isInRoom, participant?.id, room?.id]);
 
   // ---- Sync local stream with WebRTC when it changes ----
   useEffect(() => {
@@ -465,7 +479,7 @@ export default function Room() {
   // ---- Sync screen stream with WebRTC ----
   useEffect(() => {
     if (webrtcRef.current) {
-      webrtcRef.current.setScreenStream(screenStreamRef.current);
+      webrtcRef.current.setScreenStream(screenStreamRef.current, screenOptions);
     }
   }, [isScreenSharing]);
 
@@ -513,15 +527,27 @@ export default function Room() {
   }, [toggleVideo, isVideoOn, videoInputId]);
 
   const handleToggleScreenShare = useCallback(async () => {
-    const stream = await toggleScreenShare();
+    const stream = await toggleScreenShare(screenOptions);
     if (webrtcRef.current) {
-      webrtcRef.current.setScreenStream(stream);
+      webrtcRef.current.setScreenStream(stream, screenOptions);
     }
     signalingRef.current?.send({
       type: "update_participant",
       isScreenSharing: !isScreenSharing,
     });
-  }, [toggleScreenShare, isScreenSharing]);
+  }, [toggleScreenShare, isScreenSharing, screenOptions]);
+
+  const handleScreenOptionsChange = useCallback(
+    async (next: ScreenShareOptions) => {
+      setScreenOptions(next);
+      saveScreenShareOptions(next);
+      if (isScreenSharing) {
+        await updateScreenShareQuality(next);
+        webrtcRef.current?.setScreenShareOptions(next);
+      }
+    },
+    [isScreenSharing, updateScreenShareQuality]
+  );
 
   const handleSendChat = () => {
     const input = document.getElementById("chat-input") as HTMLInputElement;
@@ -898,19 +924,12 @@ export default function Room() {
             {isVideoOn ? <Video size={20} /> : <VideoOff size={20} />}
             <span>{isVideoOn ? "Camera On" : "Camera Off"}</span>
           </button>
-          <button
-            className={`control-btn ${isScreenSharing ? "active" : ""}`}
-            onClick={handleToggleScreenShare}
-          >
-            {isScreenSharing ? (
-              <MonitorOff size={20} />
-            ) : (
-              <MonitorUp size={20} />
-            )}
-            <span>
-              {isScreenSharing ? "Stop Share" : "Share Screen"}
-            </span>
-          </button>
+          <ScreenShareControls
+            isScreenSharing={isScreenSharing}
+            options={screenOptions}
+            onOptionsChange={handleScreenOptionsChange}
+            onToggleShare={handleToggleScreenShare}
+          />
           <button className="control-btn leave-btn" onClick={handleLeave}>
             <LogOut size={20} />
             <span>Leave Room</span>
