@@ -1609,11 +1609,13 @@ body {
 }
 
 .soundboard-popover {
-  width: 196px;
-  padding: 6px;
+  width: 256px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  max-height: min(72vh, 460px);
+  overflow-y: auto;
 }
 
 .dock-popover-title {
@@ -3491,4 +3493,793 @@ body {
   width: 44px;
   height: 44px;
   font-size: 18px;
+}
+
+.header-icon-btn.active {
+  color: var(--accent);
+  border-color: rgba(91, 108, 255, 0.45);
+  background: var(--accent-soft);
+}
+
+/* ============================================
+   Per-Person Volume Popover on ParticipantTile
+   ============================================ */
+.tile-volume-wrap {
+  position: relative;
+}
+
+.tile-control-btn.adjusted {
+  background: var(--accent-soft);
+  color: #a5b4fc;
+}
+
+.tile-volume-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  width: 196px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tile-volume-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.tile-volume-head strong {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.tile-volume-popover input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.tile-volume-presets {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.tile-volume-presets button {
+  padding: 4px 0;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.tile-volume-presets button:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+/* ============================================
+   Ambient Soundscapes Mixer
+   ============================================ */
+.dock-popover-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 6px 4px;
+}
+
+.dock-popover-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 4px;
+}
+
+.ambient-clear-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  border-radius: 4px;
+  font-size: 10px;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+
+.ambient-clear-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+.ambient-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 6px 4px;
+}
+
+.ambient-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ambient-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.ambient-row input[type="range"] {
+  width: 92px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* ============================================
+   Group Focus / Pomodoro Timer & Tasks
+   ============================================ */
+.focus-wrap {
+  position: relative;
+}
+
+.focus-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.focus-trigger-btn:hover,
+.focus-trigger-btn.active {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.focus-trigger-btn.running {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.12);
+  color: #86efac;
+}
+
+.focus-task-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.focus-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 310px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.focus-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.focus-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.focus-presets button {
+  padding: 6px 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.focus-presets button.active {
+  background: var(--accent-soft);
+  border-color: rgba(91, 108, 255, 0.45);
+  color: #cdd5ff;
+}
+
+.focus-clock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+}
+
+.focus-clock {
+  font-size: 26px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.focus-clock-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.focus-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.focus-btn.primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: #fff;
+}
+
+.focus-todos-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.focus-todos-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-tertiary);
+}
+
+.focus-todo-input-row {
+  display: flex;
+  gap: 6px;
+}
+
+.focus-todo-input-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.focus-todo-input-row input:focus {
+  border-color: var(--accent);
+}
+
+.focus-todo-input-row button {
+  width: 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.focus-todo-list {
+  max-height: 165px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.focus-todo-empty {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin: 4px 0;
+}
+
+.focus-todo-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  font-size: 12px;
+}
+
+.focus-todo-item.done .focus-todo-text {
+  text-decoration: line-through;
+  color: var(--text-tertiary);
+}
+
+.focus-todo-check {
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-primary);
+  color: var(--success);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.focus-todo-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.focus-todo-author {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.focus-todo-del {
+  background: transparent;
+  border: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  display: inline-flex;
+}
+
+.focus-todo-del:hover {
+  color: var(--danger);
+}
+
+/* ============================================
+   Watch Queue, Reactions, and Magnet Status
+   ============================================ */
+.watch-queue-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.watch-queue-add-btn:hover:not(:disabled) {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+}
+
+.watch-queue-add-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.watch-magnet-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px !important;
+  color: var(--text-tertiary) !important;
+  margin-top: 8px;
+}
+
+.watch-magnet-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-secondary);
+  background: radial-gradient(circle at center, #141926, #090b10);
+}
+
+.watch-magnet-status svg {
+  color: var(--accent);
+}
+
+.watch-magnet-status strong {
+  font-size: 15px;
+  color: var(--text-primary);
+}
+
+.watch-magnet-status p {
+  font-size: 12.5px;
+  max-width: 440px;
+}
+
+.watch-magnet-file {
+  font-size: 11.5px;
+  color: #a5b4fc;
+  background: var(--accent-soft);
+  padding: 2px 8px;
+  border-radius: 999px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.watch-reactions-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 6;
+}
+
+.watch-reaction-bubble {
+  position: absolute;
+  bottom: 18px;
+  font-size: 26px;
+  animation: reactionFloat 1.9s ease-out forwards;
+}
+
+.watch-reaction-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+}
+
+.watch-react-btn {
+  background: transparent;
+  border: none;
+  font-size: 14px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.watch-react-btn:hover {
+  background: var(--bg-elevated);
+  transform: scale(1.15);
+}
+
+.watch-queue-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.watch-queue-toggle.active {
+  background: var(--accent-soft);
+  border-color: rgba(91, 108, 255, 0.45);
+  color: #cdd5ff;
+}
+
+.watch-queue-preview,
+.watch-queue-drawer {
+  margin-top: 10px;
+  width: 100%;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.watch-queue-preview-head {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-tertiary);
+  text-align: left;
+}
+
+.watch-queue-add-row {
+  display: flex;
+  gap: 8px;
+}
+
+.watch-queue-add-row input {
+  flex: 1;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.watch-queue-add-row button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.watch-queue-list {
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.watch-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  font-size: 12px;
+}
+
+.watch-queue-idx {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.watch-queue-title {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.watch-queue-by {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.watch-queue-item button {
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.watch-queue-item button:hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+.watch-queue-empty {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin: 0;
+}
+
+/* ============================================
+   Whiteboard Draw & Guess Mini-Game Bar
+   ============================================ */
+.wb-game-dock {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 400;
+  pointer-events: auto;
+}
+
+.wb-game-start-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(17, 20, 27, 0.9);
+  backdrop-filter: blur(10px);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+
+.wb-game-start-btn:hover {
+  border-color: var(--accent);
+}
+
+.wb-game-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: rgba(17, 20, 27, 0.94);
+  backdrop-filter: blur(12px);
+  color: var(--text-primary);
+  font-size: 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+.wb-game-timer {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: #a5b4fc;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-game-prompt code {
+  letter-spacing: 0.12em;
+  font-weight: 700;
+}
+
+.wb-game-winner {
+  color: #86efac;
+  font-weight: 600;
+}
+
+.wb-game-guess-form {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.wb-game-guess-form input {
+  width: 130px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.wb-game-guess-form button {
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wb-game-scores {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #fbbf24;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.wb-game-icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+/* ============================================
+   Tauri Always-on-Top Mini Overlay Mode
+   ============================================ */
+.room.mini-overlay .sidebar,
+.room.mini-overlay .stage-hub,
+.room.mini-overlay .room-id-badge,
+.room.mini-overlay .cmdk-trigger-btn {
+  display: none;
+}
+
+.room.mini-overlay .participant-grid {
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  padding: 8px 10px;
+  gap: 8px;
+}
+
+.room.mini-overlay .tile-avatar-circle {
+  width: 34px;
+  height: 34px;
+  font-size: 14px;
 }

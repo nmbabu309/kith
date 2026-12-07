@@ -52,6 +52,10 @@ interface RoomState {
 
   // Connection
   connectionStatus: "connected" | "connecting" | "disconnected" | "reconnecting";
+
+  // Audio controls (per-peer gain 0..2, spatial stereo panning)
+  participantVolumes: Record<string, number>;
+  spatialAudioEnabled: boolean;
 }
 
 interface RoomActions {
@@ -84,6 +88,10 @@ interface RoomActions {
   // Connection
   setConnectionStatus: (status: RoomState["connectionStatus"]) => void;
 
+  // Audio controls
+  setParticipantVolume: (participantId: string, volume: number) => void;
+  setSpatialAudioEnabled: (enabled: boolean) => void;
+
   // Full reset
   reset: () => void;
 }
@@ -109,6 +117,8 @@ const initialState: RoomState = {
   chatMessages: [],
   remoteControlRequest: null,
   connectionStatus: "disconnected",
+  participantVolumes: {},
+  spatialAudioEnabled: false,
 };
 
 export const useRoomStore = create<RoomState & RoomActions>((set, get) => ({
@@ -216,6 +226,18 @@ export const useRoomStore = create<RoomState & RoomActions>((set, get) => ({
   // ---- Connection ----
 
   setConnectionStatus: (status) => set({ connectionStatus: status }),
+
+  // ---- Audio controls ----
+
+  setParticipantVolume: (participantId, volume) =>
+    set((state) => ({
+      participantVolumes: {
+        ...state.participantVolumes,
+        [participantId]: Math.max(0, Math.min(2, volume)),
+      },
+    })),
+
+  setSpatialAudioEnabled: (enabled) => set({ spatialAudioEnabled: enabled }),
 
   // ---- Reset ----
 

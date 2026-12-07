@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use librqbit::http_api::HttpApi;
+use librqbit::{AddTorrent, AddTorrentOptions, Api, Session, api::TorrentIdOrHash};
+use librqbit_dualstack_sockets::{BindOpts, TcpListener};
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
-use tauri::State;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use tauri::{LogicalSize, Size, State, WebviewWindow};
 
 #[cfg(feature = "remote-control")]
 use enigo::{Key, KeyboardControllable, MouseButton, MouseControllable};
@@ -48,6 +52,81 @@ impl Default for ScreenCaptureState {
 #[cfg(feature = "remote-control")]
 pub struct EnigoState {
     pub enigo: Mutex<enigo::Enigo>,
+}
+
+struct MagnetEngine {
+    api: Api,
+    port: u16,
+}
+
+pub struct MagnetState {
+    engine: tokio::sync::Mutex<Option<MagnetEngine>>,
+}
+
+impl Default for MagnetState {
+    fn default() -> Self {
+        Self {
+            engine: tokio::sync::Mutex::new(None),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagnetStreamResponse {
+    pub stream_url: String,
+    pub file_name: String,
+    pub torrent_id: usize,
+}
+
+async fn get_or_init_magnet_engine(
+    guard: &mut Option<MagnetEngine>,
+) -> Result<(Api, u16), String> {
+    if let Some(eng) = guard.as_ref() {
+        return Ok((eng.api.clone(), eng.port));
+    }
+
+    std::env::set_var(
+        "CORS_ALLOW_REGEXP",
+        "^https?://(localhost(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|tauri\\.localhost)$",
+    );
+
+    let cache_dir = std::env::temp_dir().join("kith-torrents");
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|e| format!("Failed to create temp torrent directory: {e}"))?;
+
+    let session: Arc<Session> = Session::new(cache_dir)
+        .await
+        .map_err(|e| format!("Failed to initialize torrent session: {e}"))?;
+
+    let api = Api::new(session, None, None);
+    let addr: SocketAddr = "127.0.0.1:0".parse().map_err(|e| format!("{e}"))?;
+    let listener = TcpListener::bind_tcp(addr, BindOpts::default())
+        .map_err(|e| format!("Failed to bind local stream server: {e}"))?;
+    let port = listener.bind_addr().port();
+
+    let server_api = api.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = HttpApi::new(server_api, None)
+            .make_http_api_and_run(listener, None)
+            .await;
+    });
+
+    *guard = Some(MagnetEngine {
+        api: api.clone(),
+        port,
+    });
+    Ok((api, port))
+}
+
+fn is_video_filename(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with(".mp4")
+        || lower.ends_with(".webm")
+        || lower.ends_with(".mkv")
+        || lower.ends_with(".m4v")
+        || lower.ends_with(".mov")
+        || lower.ends_with(".avi")
 }
 
 // =====================
@@ -129,6 +208,88 @@ fn send_input_event(_event: RemoteInputEvent) -> Result<(), String> {
     Err("Remote control is disabled in this release".to_string())
 }
 
+#[tauri::command]
+async fn start_magnet_stream(
+    magnet: String,
+    state: State<'_, MagnetState>,
+) -> Result<MagnetStreamResponse, String> {
+    let trimmed = magnet.trim().to_string();
+    if !trimmed.to_lowercase().starts_with("magnet:") {
+        return Err("Only magnet: links are supported by start_magnet_stream".to_string());
+    }
+
+    let (api, port) = {
+        let mut guard = state.engine.lock().await;
+        get_or_init_magnet_engine(&mut guard).await?
+    };
+
+    let opts = AddTorrentOptions {
+        overwrite: true,
+        ..Default::default()
+    };
+
+    let added = api
+        .api_add_torrent(AddTorrent::from_url(&trimmed), Some(opts))
+        .await
+        .map_err(|e| format!("Failed to resolve magnet: {e:#}"))?;
+
+    let torrent_id = added
+        .id
+        .ok_or_else(|| "Torrent added without an active ID".to_string())?;
+
+    let files = added.details.files.unwrap_or_default();
+    let best = files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| is_video_filename(&f.name))
+        .max_by_key(|(_, f)| f.length)
+        .or_else(|| files.iter().enumerate().max_by_key(|(_, f)| f.length));
+
+    let (file_idx, file_name) = match best {
+        Some((idx, f)) => (idx, f.name.clone()),
+        None => return Err("No playable files found inside magnet".to_string()),
+    };
+
+    Ok(MagnetStreamResponse {
+        stream_url: format!("http://127.0.0.1:{port}/torrents/{torrent_id}/stream/{file_idx}"),
+        file_name,
+        torrent_id,
+    })
+}
+
+#[tauri::command]
+async fn stop_magnet_stream(
+    torrent_id: usize,
+    state: State<'_, MagnetState>,
+) -> Result<(), String> {
+    let api = {
+        let guard = state.engine.lock().await;
+        guard.as_ref().map(|e| e.api.clone())
+    };
+    if let Some(api) = api {
+        let _ = api
+            .api_torrent_action_delete(TorrentIdOrHash::Id(torrent_id))
+            .await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_mini_overlay(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+    window
+        .set_always_on_top(enabled)
+        .map_err(|e| format!("Failed to set always_on_top: {e}"))?;
+
+    if enabled {
+        let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(360.0, 200.0))));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(460.0, 250.0)));
+    } else {
+        let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(900.0, 600.0))));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(1200.0, 800.0)));
+    }
+    Ok(())
+}
+
 #[cfg(feature = "remote-control")]
 fn parse_button(button: &str) -> MouseButton {
     match button {
@@ -163,6 +324,7 @@ fn parse_key(key: &str) -> Option<Key> {
 fn main() {
     let builder = tauri::Builder::default()
         .manage(ScreenCaptureState::default())
+        .manage(MagnetState::default())
         .plugin(tauri_plugin_shell::init());
 
     #[cfg(feature = "remote-control")]
@@ -176,6 +338,9 @@ fn main() {
             start_screen_capture,
             stop_screen_capture,
             send_input_event,
+            start_magnet_stream,
+            stop_magnet_stream,
+            set_mini_overlay,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

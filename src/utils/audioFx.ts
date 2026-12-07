@@ -21,9 +21,11 @@ export const SOUNDBOARD_ITEMS: SoundboardItem[] = [
 
 let sharedCtx: AudioContext | null = null;
 
-function getCtx(): AudioContext | null {
+export function getSharedAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
-  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) return null;
   if (!sharedCtx) {
     sharedCtx = new AudioCtx();
@@ -32,6 +34,10 @@ function getCtx(): AudioContext | null {
     sharedCtx.resume().catch(() => {});
   }
   return sharedCtx;
+}
+
+function getCtx(): AudioContext | null {
+  return getSharedAudioContext();
 }
 
 function tone(
@@ -129,4 +135,156 @@ export function playUiCue(kind: "join" | "leave" | "mute" | "unmute" | "message"
   } catch {
     /* ignore */
   }
+}
+
+// ============================================
+// Procedural Ambient Soundscape Mixer (Zero Bandwidth)
+// ============================================
+
+export type AmbientId = "rain" | "fireplace" | "cafe" | "lofi";
+
+export interface AmbientTrackMeta {
+  id: AmbientId;
+  label: string;
+  emoji: string;
+}
+
+export const AMBIENT_TRACKS: AmbientTrackMeta[] = [
+  { id: "rain", label: "Soft Rain", emoji: "🌧️" },
+  { id: "fireplace", label: "Fireplace", emoji: "🔥" },
+  { id: "cafe", label: "Warm Cafe", emoji: "☕" },
+  { id: "lofi", label: "Focus Drone", emoji: "🎧" },
+];
+
+interface ActiveAmbientNode {
+  gain: GainNode;
+  stop: () => void;
+}
+
+const activeAmbient = new Map<AmbientId, ActiveAmbientNode>();
+const ambientLevels: Record<AmbientId, number> = {
+  rain: 0,
+  fireplace: 0,
+  cafe: 0,
+  lofi: 0,
+};
+
+function createPinkNoiseBuffer(ctx: AudioContext, seconds = 4): AudioBuffer {
+  const sampleRate = ctx.sampleRate;
+  const length = sampleRate * seconds;
+  const buf = ctx.createBuffer(2, length, sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const out = buf.getChannelData(ch);
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    for (let i = 0; i < length; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      out[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.04;
+      b6 = white * 0.115926;
+    }
+  }
+  return buf;
+}
+
+function startAmbientNode(id: AmbientId, ctx: AudioContext, initialLevel: number): ActiveAmbientNode {
+  const masterGain = ctx.createGain();
+  masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+  masterGain.gain.linearRampToValueAtTime(initialLevel * 0.35, ctx.currentTime + 0.18);
+  masterGain.connect(ctx.destination);
+
+  const cleanups: (() => void)[] = [];
+
+  if (id === "lofi") {
+    // Warm Fmaj7 low-passed ambient focus pad
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 340;
+    filter.connect(masterGain);
+
+    const freqs = [174.61, 220.0, 261.63, 329.63];
+    const oscs = freqs.map((f, idx) => {
+      const osc = ctx.createOscillator();
+      osc.type = idx % 2 === 0 ? "sine" : "triangle";
+      osc.frequency.value = f;
+      osc.detune.value = (idx - 1.5) * 4;
+      const g = ctx.createGain();
+      g.gain.value = 0.05;
+      osc.connect(g);
+      g.connect(filter);
+      osc.start();
+      return osc;
+    });
+    cleanups.push(() => oscs.forEach((o) => { try { o.stop(); o.disconnect(); } catch {} }));
+  } else {
+    const src = ctx.createBufferSource();
+    src.buffer = createPinkNoiseBuffer(ctx, 4);
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    if (id === "rain") {
+      filter.type = "bandpass";
+      filter.frequency.value = 1100;
+      filter.Q.value = 0.55;
+    } else if (id === "fireplace") {
+      filter.type = "lowpass";
+      filter.frequency.value = 260;
+      filter.Q.value = 0.9;
+    } else {
+      filter.type = "bandpass";
+      filter.frequency.value = 520;
+      filter.Q.value = 0.7;
+    }
+
+    src.connect(filter);
+    filter.connect(masterGain);
+    src.start();
+    cleanups.push(() => { try { src.stop(); src.disconnect(); } catch {} });
+  }
+
+  return {
+    gain: masterGain,
+    stop: () => {
+      cleanups.forEach((fn) => fn());
+      try { masterGain.disconnect(); } catch {}
+    },
+  };
+}
+
+export function setAmbientLevel(id: AmbientId, level: number) {
+  const clamped = Math.max(0, Math.min(1, level));
+  ambientLevels[id] = clamped;
+  const ctx = getCtx();
+  if (!ctx) return;
+
+  const existing = activeAmbient.get(id);
+  if (clamped <= 0.01) {
+    if (existing) {
+      existing.stop();
+      activeAmbient.delete(id);
+    }
+    return;
+  }
+
+  if (existing) {
+    existing.gain.gain.setTargetAtTime(clamped * 0.35, ctx.currentTime, 0.06);
+  } else {
+    activeAmbient.set(id, startAmbientNode(id, ctx, clamped));
+  }
+}
+
+export function getAmbientLevels(): Record<AmbientId, number> {
+  return { ...ambientLevels };
+}
+
+export function stopAllAmbient() {
+  (Object.keys(ambientLevels) as AmbientId[]).forEach((k) => {
+    ambientLevels[k] = 0;
+  });
+  activeAmbient.forEach((node) => node.stop());
+  activeAmbient.clear();
 }

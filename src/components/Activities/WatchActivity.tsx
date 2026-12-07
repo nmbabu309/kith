@@ -1,5 +1,16 @@
 import { useState, useRef, useEffect, useCallback } from "react";
-import { Play, Pause, SkipBack, SkipForward, Link, X } from "lucide-react";
+import {
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  Link,
+  X,
+  ListPlus,
+  ListVideo,
+  Trash2,
+  Magnet,
+} from "lucide-react";
 import { useRoomStore } from "@/stores/roomStore";
 import {
   WatchSyncEngine,
@@ -11,6 +22,46 @@ import FilePlayer from "./players/FilePlayer";
 
 interface WatchActivityProps {
   activitySync: import("@/services/activities/ActivitySyncService").ActivitySyncService | null;
+}
+
+interface WatchQueueItem {
+  id: string;
+  url: string;
+  label: string;
+  addedBy: string;
+}
+
+interface WatchReactionBubble {
+  id: string;
+  emoji: string;
+  sender: string;
+  leftPct: number;
+}
+
+const WATCH_REACTIONS = ["🔥", "😂", "😮", "👏", "❤️"];
+
+function isMagnetUrl(url: string): boolean {
+  return url.trim().toLowerCase().startsWith("magnet:");
+}
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function formatQueueLabel(url: string): string {
+  if (isMagnetUrl(url)) {
+    const dn = new URLSearchParams(url.split("?")[1] || "").get("dn");
+    return dn ? `🧲 ${dn}` : "🧲 Magnet Video";
+  }
+  const yt = getYouTubeId(url);
+  if (yt) return `YouTube (${yt})`;
+  try {
+    const u = new URL(url);
+    const seg = u.pathname.split("/").filter(Boolean).pop();
+    return seg || u.hostname;
+  } catch {
+    return url.slice(0, 42);
+  }
 }
 
 const INITIAL_UI: EngineUIState = {
@@ -34,9 +85,30 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
 
   const [ui, setUi] = useState<EngineUIState>(INITIAL_UI);
   const [inputUrl, setInputUrl] = useState("");
+  const [queue, setQueue] = useState<WatchQueueItem[]>([]);
+  const [showQueue, setShowQueue] = useState(false);
+  const [watchReactions, setWatchReactions] = useState<WatchReactionBubble[]>([]);
+  const [magnetState, setMagnetState] = useState<{
+    magnet: string | null;
+    streamUrl: string | null;
+    fileName: string | null;
+    torrentId: number | null;
+    loading: boolean;
+    error: string | null;
+  }>({
+    magnet: null,
+    streamUrl: null,
+    fileName: null,
+    torrentId: null,
+    loading: false,
+    error: null,
+  });
   const [, forceTick] = useState(0);
   const engineRef = useRef<WatchSyncEngine | null>(null);
   const playerHandleRef = useRef<PlayerHandle | null>(null);
+  const activeTorrentIdRef = useRef<number | null>(null);
+  const queueRef = useRef<WatchQueueItem[]>([]);
+  queueRef.current = queue;
 
   // ---- Create / destroy engine with the session ----
   useEffect(() => {
@@ -67,6 +139,141 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
     engineRef.current?.refresh();
   }, [participantKey]);
 
+  // ---- Subscribe to synced Up Next Queue + Watch Reactions ----
+  useEffect(() => {
+    if (!activitySync) return;
+    const unsubQ = activitySync.on("watch_queue", ({ action, data }) => {
+      if (action === "sync" && Array.isArray(data?.queue)) {
+        setQueue(data.queue as WatchQueueItem[]);
+      }
+    });
+    const unsubR = activitySync.on("watch_reaction", ({ action, data }) => {
+      if (action === "burst" && data?.emoji) {
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        setWatchReactions((prev) => [
+          ...prev.slice(-12),
+          {
+            id,
+            emoji: String(data.emoji),
+            sender: String(data.sender || "Someone"),
+            leftPct: 16 + Math.random() * 68,
+          },
+        ]);
+        setTimeout(() => {
+          setWatchReactions((prev) => prev.filter((r) => r.id !== id));
+        }, 2000);
+      }
+    });
+    return () => {
+      unsubQ();
+      unsubR();
+    };
+  }, [activitySync]);
+
+  // ---- Resolve Magnet links natively inside Tauri .exe ----
+  useEffect(() => {
+    const rawUrl = ui.url?.trim() || "";
+    if (!rawUrl || !isMagnetUrl(rawUrl)) {
+      if (activeTorrentIdRef.current !== null && isTauriRuntime()) {
+        const oldId = activeTorrentIdRef.current;
+        activeTorrentIdRef.current = null;
+        import("@tauri-apps/api/core").then(({ invoke }) =>
+          invoke("stop_magnet_stream", { torrentId: oldId }).catch(() => {})
+        );
+      }
+      setMagnetState({
+        magnet: null,
+        streamUrl: null,
+        fileName: null,
+        torrentId: null,
+        loading: false,
+        error: null,
+      });
+      return;
+    }
+
+    if (!isTauriRuntime()) {
+      setMagnetState({
+        magnet: rawUrl,
+        streamUrl: null,
+        fileName: null,
+        torrentId: null,
+        loading: false,
+        error:
+          "Magnet streaming runs natively in Kith Desktop (.exe) because browsers block TCP/UDP torrent sockets. Use YouTube, a direct MP4 link, or open Kith Desktop.",
+      });
+      return;
+    }
+
+    let cancelled = false;
+    setMagnetState({
+      magnet: rawUrl,
+      streamUrl: null,
+      fileName: null,
+      torrentId: null,
+      loading: true,
+      error: null,
+    });
+
+    (async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        if (activeTorrentIdRef.current !== null) {
+          await invoke("stop_magnet_stream", {
+            torrentId: activeTorrentIdRef.current,
+          }).catch(() => {});
+          activeTorrentIdRef.current = null;
+        }
+        const res = await invoke<{
+          streamUrl: string;
+          fileName: string;
+          torrentId: number;
+        }>("start_magnet_stream", { magnet: rawUrl });
+
+        if (cancelled) {
+          invoke("stop_magnet_stream", { torrentId: res.torrentId }).catch(() => {});
+          return;
+        }
+        activeTorrentIdRef.current = res.torrentId;
+        setMagnetState({
+          magnet: rawUrl,
+          streamUrl: res.streamUrl,
+          fileName: res.fileName,
+          torrentId: res.torrentId,
+          loading: false,
+          error: null,
+        });
+      } catch (err: unknown) {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setMagnetState({
+          magnet: rawUrl,
+          streamUrl: null,
+          fileName: null,
+          torrentId: null,
+          loading: false,
+          error: msg || "Failed to connect to magnet swarm",
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ui.url]);
+
+  useEffect(() => {
+    return () => {
+      if (activeTorrentIdRef.current !== null && isTauriRuntime()) {
+        const oldId = activeTorrentIdRef.current;
+        activeTorrentIdRef.current = null;
+        import("@tauri-apps/api/core").then(({ invoke }) =>
+          invoke("stop_magnet_stream", { torrentId: oldId }).catch(() => {})
+        );
+      }
+    };
+  }, []);
+
   // ---- Progress ticker for the seek bar ----
   useEffect(() => {
     if (!ui.url) return;
@@ -95,6 +302,54 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
     if (!url || !engineRef.current?.canControl()) return;
     engineRef.current.commandLoad(url);
     setInputUrl("");
+  };
+
+  const broadcastQueue = (next: WatchQueueItem[]) => {
+    setQueue(next);
+    activitySync?.broadcast("watch_queue", "sync", { queue: next });
+  };
+
+  const handleAddToQueue = (overrideUrl?: string) => {
+    const url = (overrideUrl ?? inputUrl).trim();
+    if (!url) return;
+    const item: WatchQueueItem = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      url,
+      label: formatQueueLabel(url),
+      addedBy: participant?.displayName || "Someone",
+    };
+    broadcastQueue([...queueRef.current, item]);
+    if (!overrideUrl) setInputUrl("");
+    setShowQueue(true);
+  };
+
+  const handlePlayQueueItem = (item: WatchQueueItem) => {
+    if (!canControl || !engineRef.current) return;
+    broadcastQueue(queueRef.current.filter((q) => q.id !== item.id));
+    engineRef.current.commandLoad(item.url);
+  };
+
+  const handleVideoEnded = useCallback(() => {
+    if (!engineRef.current?.canControl()) return;
+    const next = queueRef.current[0];
+    if (!next) return;
+    const rest = queueRef.current.slice(1);
+    setQueue(rest);
+    activitySync?.broadcast("watch_queue", "sync", { queue: rest });
+    engineRef.current.commandLoad(next.url);
+  }, [activitySync]);
+
+  const sendWatchReaction = (emoji: string) => {
+    const sender = participant?.displayName || "You";
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setWatchReactions((prev) => [
+      ...prev.slice(-12),
+      { id, emoji, sender, leftPct: 16 + Math.random() * 68 },
+    ]);
+    setTimeout(() => {
+      setWatchReactions((prev) => prev.filter((r) => r.id !== id));
+    }, 2000);
+    activitySync?.broadcast("watch_reaction", "burst", { emoji, sender });
   };
 
   const handleSeekBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -129,9 +384,9 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
               <Link size={16} />
               <input
                 type="text"
-                placeholder="Paste video URL (.mp4, YouTube...)"
+                placeholder="Paste video URL (.mp4, YouTube, or magnet:? in .exe)…"
                 value={inputUrl}
-                disabled={!canControl}
+                disabled={!canControl && !queue}
                 onChange={(e) => setInputUrl(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleLoadVideo()}
               />
@@ -143,7 +398,47 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
             >
               Load Video
             </button>
+            <button
+              type="button"
+              className="watch-queue-add-btn"
+              onClick={() => handleAddToQueue()}
+              disabled={!inputUrl.trim()}
+              title="Add to Up Next queue"
+            >
+              <ListPlus size={16} />
+              <span>Queue</span>
+            </button>
           </div>
+          <p className="watch-magnet-hint">
+            <Magnet size={13} />
+            <span>
+              {isTauriRuntime()
+                ? "Desktop mode active: magnet:? links stream directly via P2P swarm!"
+                : "Tip: Direct MP4/YouTube links work in browser; magnet:? links stream natively in Kith Desktop (.exe)."}
+            </span>
+          </p>
+          {queue.length > 0 && (
+            <div className="watch-queue-preview">
+              <div className="watch-queue-preview-head">Up Next ({queue.length})</div>
+              {queue.map((item) => (
+                <div key={item.id} className="watch-queue-item">
+                  <span className="watch-queue-title">{item.label}</span>
+                  <span className="watch-queue-by">by {item.addedBy}</span>
+                  {canControl && (
+                    <button type="button" onClick={() => handlePlayQueueItem(item)}>
+                      Play
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => broadcastQueue(queue.filter((q) => q.id !== item.id))}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           {!canControl && (
             <p style={{ color: "var(--text-tertiary)", fontSize: 12 }}>
               Only the DJ ({djName}) can load videos right now.
@@ -153,18 +448,56 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
       ) : (
         <div className="watch-player">
           <div className="watch-video-container">
-            {getYouTubeId(ui.url) ? (
+            {isMagnetUrl(ui.url) ? (
+              magnetState.streamUrl ? (
+                <FilePlayer
+                  url={magnetState.streamUrl}
+                  onHandle={attachPlayer}
+                  onReady={() => engineRef.current?.markLocalReady()}
+                  onEnded={handleVideoEnded}
+                />
+              ) : (
+                <div className="watch-magnet-status">
+                  <Magnet size={28} />
+                  <strong>
+                    {magnetState.loading
+                      ? "Connecting to BitTorrent swarm…"
+                      : "Magnet Playback Notice"}
+                  </strong>
+                  <p>
+                    {magnetState.error ||
+                      "Resolving torrent metadata and sequentially buffering video pieces…"}
+                  </p>
+                </div>
+              )
+            ) : getYouTubeId(ui.url) ? (
               <YouTubePlayer
                 url={ui.url}
                 onHandle={attachPlayer}
                 onReady={() => engineRef.current?.markLocalReady()}
+                onEnded={handleVideoEnded}
               />
             ) : (
               <FilePlayer
                 url={ui.url}
                 onHandle={attachPlayer}
                 onReady={() => engineRef.current?.markLocalReady()}
+                onEnded={handleVideoEnded}
               />
+            )}
+
+            {watchReactions.length > 0 && (
+              <div className="watch-reactions-overlay" aria-hidden="true">
+                {watchReactions.map((r) => (
+                  <span
+                    key={r.id}
+                    className="watch-reaction-bubble"
+                    style={{ left: `${r.leftPct}%` }}
+                  >
+                    {r.emoji}
+                  </span>
+                ))}
+              </div>
             )}
 
             {/* Ready-up gate overlay (Teams Live Share wait-point pattern) */}
@@ -247,9 +580,38 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
                 <span className="watch-time">
                   {formatTime(shownTime)} / {formatTime(duration)}
                 </span>
+                {magnetState.fileName && (
+                  <span className="watch-magnet-file" title={magnetState.fileName}>
+                    🧲 {magnetState.fileName}
+                  </span>
+                )}
               </div>
 
               <div className="watch-controls-right">
+                <div className="watch-reaction-bar">
+                  {WATCH_REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      className="watch-react-btn"
+                      onClick={() => sendWatchReaction(emoji)}
+                      title={`React ${emoji}`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  className={`watch-queue-toggle ${showQueue ? "active" : ""}`}
+                  onClick={() => setShowQueue((s) => !s)}
+                  title="Up Next Queue"
+                >
+                  <ListVideo size={15} />
+                  <span>{queue.length}</span>
+                </button>
+
                 <div className="watch-sync-info">
                   <span className="watch-host-badge">DJ: {isDj ? "You" : djName}</span>
 
@@ -315,6 +677,52 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
                 </div>
               </div>
             </div>
+
+            {showQueue && (
+              <div className="watch-queue-drawer">
+                <div className="watch-queue-add-row">
+                  <input
+                    type="text"
+                    placeholder="Add YouTube, .mp4, or magnet:? link to queue…"
+                    value={inputUrl}
+                    onChange={(e) => setInputUrl(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && handleAddToQueue()}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleAddToQueue()}
+                    disabled={!inputUrl.trim()}
+                  >
+                    <ListPlus size={14} />
+                    <span>Add</span>
+                  </button>
+                </div>
+                {queue.length === 0 ? (
+                  <p className="watch-queue-empty">Queue is empty.</p>
+                ) : (
+                  <div className="watch-queue-list">
+                    {queue.map((item, idx) => (
+                      <div key={item.id} className="watch-queue-item">
+                        <span className="watch-queue-idx">{idx + 1}.</span>
+                        <span className="watch-queue-title">{item.label}</span>
+                        <span className="watch-queue-by">by {item.addedBy}</span>
+                        {canControl && (
+                          <button type="button" onClick={() => handlePlayQueueItem(item)}>
+                            Play
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => broadcastQueue(queue.filter((q) => q.id !== item.id))}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

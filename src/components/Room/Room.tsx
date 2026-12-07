@@ -39,8 +39,12 @@ import {
   Palette,
   Share2,
   Zap,
+  Headphones,
+  Pin,
+  PinOff,
 } from "lucide-react";
 import InlineDevicePicker from "@/components/Room/InlineDevicePicker";
+import FocusTimerPanel from "@/components/Room/FocusTimerPanel";
 import { SupabaseSignalingService } from "@/services/signaling/SupabaseSignalingService";
 import { getAccessToken, getSupabaseClient } from "@/lib/supabase";
 import {
@@ -62,8 +66,13 @@ import { ActivitySyncService } from "@/services/activities/ActivitySyncService";
 import { useMedia } from "@/hooks/useMedia";
 import {
   SOUNDBOARD_ITEMS,
+  AMBIENT_TRACKS,
   playSoundboard,
   playUiCue,
+  setAmbientLevel,
+  getAmbientLevels,
+  stopAllAmbient,
+  type AmbientId,
   type SoundboardId,
 } from "@/utils/audioFx";
 
@@ -164,6 +173,8 @@ export default function Room() {
   const isMuted = useRoomStore((s) => s.isMuted);
   const isVideoOn = useRoomStore((s) => s.isVideoOn);
   const isScreenSharing = useRoomStore((s) => s.isScreenSharing);
+  const spatialAudioEnabled = useRoomStore((s) => s.spatialAudioEnabled);
+  const setSpatialAudioEnabled = useRoomStore((s) => s.setSpatialAudioEnabled);
   const chatMessages = useRoomStore((s) => s.chatMessages);
   const setRoom = useRoomStore((s) => s.setRoom);
   const setActivity = useRoomStore((s) => s.setActivity);
@@ -203,6 +214,11 @@ export default function Room() {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [themeIndex, setThemeIndex] = useState(0);
+  const [ambientLevels, setAmbientLevelsState] = useState<Record<AmbientId, number>>(() =>
+    getAmbientLevels()
+  );
+  const [miniOverlay, setMiniOverlay] = useState(false);
+  const isTauriApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
   const signalingRef = useRef<SupabaseSignalingService | null>(null);
   const webrtcRef = useRef<WebRTCManager | null>(null);
@@ -1222,6 +1238,14 @@ export default function Room() {
     } catch {
       /* ignore */
     }
+    stopAllAmbient();
+    setAmbientLevelsState(getAmbientLevels());
+    if (miniOverlay && isTauriApp) {
+      import("@tauri-apps/api/core")
+        .then(({ invoke }) => invoke("set_mini_overlay", { enabled: false }))
+        .catch(() => {});
+      setMiniOverlay(false);
+    }
     if (participant) {
       await leaveRoomSvc(participant.id);
     }
@@ -1230,7 +1254,19 @@ export default function Room() {
     signalingRef.current = null;
     cleanupMedia();
     reset();
-  }, [participant, cleanupMedia, reset]);
+  }, [participant, cleanupMedia, reset, miniOverlay, isTauriApp]);
+
+  const handleToggleMiniOverlay = useCallback(async () => {
+    if (!isTauriApp) return;
+    const next = !miniOverlay;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("set_mini_overlay", { enabled: next });
+      setMiniOverlay(next);
+    } catch (err) {
+      console.error("[Room] Failed to toggle mini overlay:", err);
+    }
+  }, [isTauriApp, miniOverlay]);
 
   const handleCopyRoomId = useCallback(() => {
     if (room?.id) {
@@ -1408,6 +1444,17 @@ export default function Room() {
       },
     },
     {
+      id: "fx-spatial",
+      label: spatialAudioEnabled ? "Disable Spatial Audio" : "Enable Spatial 3D Audio",
+      hint: "Audio",
+      group: "Vibe",
+      run: () => {
+        const next = !spatialAudioEnabled;
+        setSpatialAudioEnabled(next);
+        showToast(next ? "Spatial Audio ON" : "Spatial Audio OFF");
+      },
+    },
+    {
       id: "fx-theme",
       label: `Cycle Studio Theme (${THEMES[(themeIndex + 1) % THEMES.length].label})`,
       hint: "Theme",
@@ -1440,7 +1487,7 @@ export default function Room() {
 
   return (
     <div
-      className="room"
+      className={`room ${miniOverlay ? "mini-overlay" : ""}`}
       data-theme={activeTheme !== "default" ? activeTheme : undefined}
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes("Files")) {
@@ -1594,6 +1641,33 @@ export default function Room() {
             </button>
           </div>
           <div className="room-header-actions">
+            <FocusTimerPanel
+              activitySync={activitySyncRef.current}
+              displayName={participant?.displayName || "Someone"}
+              onNotify={showToast}
+            />
+            <button
+              type="button"
+              className={`header-icon-btn ${spatialAudioEnabled ? "active" : ""}`}
+              onClick={() => {
+                const next = !spatialAudioEnabled;
+                setSpatialAudioEnabled(next);
+                showToast(next ? "Spatial Audio ON" : "Spatial Audio OFF");
+              }}
+              title={spatialAudioEnabled ? "Spatial Audio ON (3D stereo)" : "Enable Spatial Audio"}
+            >
+              <Headphones size={15} />
+            </button>
+            {isTauriApp && (
+              <button
+                type="button"
+                className={`header-icon-btn ${miniOverlay ? "active" : ""}`}
+                onClick={handleToggleMiniOverlay}
+                title={miniOverlay ? "Exit Always-on-Top Mini Bar" : "Always-on-Top Mini Overlay"}
+              >
+                {miniOverlay ? <PinOff size={15} /> : <Pin size={15} />}
+              </button>
+            )}
             <button
               type="button"
               className="cmdk-trigger-btn"
@@ -1801,7 +1875,7 @@ export default function Room() {
                   pointerEvents: currentActivity === "whiteboard" ? "auto" : "none",
                 }}
               >
-                <WhiteboardActivity />
+                <WhiteboardActivity activitySync={activitySyncRef.current} />
               </div>
             )}
             {visitedActivities.has("code") && (
@@ -2102,6 +2176,48 @@ export default function Room() {
                       <span>{item.label}</span>
                     </button>
                   ))}
+
+                  <div className="dock-popover-divider" />
+                  <div className="dock-popover-title-row">
+                    <span className="dock-popover-title">Ambient Soundscapes</span>
+                    {Object.values(ambientLevels).some((v) => v > 0) && (
+                      <button
+                        type="button"
+                        className="ambient-clear-btn"
+                        onClick={() => {
+                          stopAllAmbient();
+                          setAmbientLevelsState(getAmbientLevels());
+                        }}
+                      >
+                        Off
+                      </button>
+                    )}
+                  </div>
+                  <div className="ambient-sliders">
+                    {AMBIENT_TRACKS.map((tr) => {
+                      const val = ambientLevels[tr.id] ?? 0;
+                      return (
+                        <div key={tr.id} className="ambient-row">
+                          <span className="ambient-label">
+                            <span>{tr.emoji}</span>
+                            <span>{tr.label}</span>
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={val}
+                            onChange={(e) => {
+                              const next = parseFloat(e.target.value);
+                              setAmbientLevel(tr.id, next);
+                              setAmbientLevelsState(getAmbientLevels());
+                            }}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
               <button
