@@ -72,7 +72,10 @@ function ParticipantTile({
   }, [stream, showVideo, streamVersion]);
 
   return (
-    <div className={`participant-tile ${isLocal ? "local" : ""} ${isSpeaking ? "speaking" : ""}`}>
+    <div
+      className={`participant-tile ${isLocal ? "local" : ""} ${isSpeaking ? "speaking" : ""}`}
+      style={{ ["--tile-accent" as string]: participant.color } as React.CSSProperties}
+    >
       {/* Dynamic audio elements — one for each audio track (e.g. mic + music) */}
       {!isLocal &&
         stream &&
@@ -90,6 +93,7 @@ function ParticipantTile({
         />
       ) : (
         <div className="tile-stage">
+          <div className="tile-aura" aria-hidden="true" />
           <div
             className={`tile-avatar-circle ${isSpeaking ? "speaking" : ""}`}
             style={{ backgroundColor: participant.color }}
@@ -110,6 +114,13 @@ function ParticipantTile({
           )}
         </span>
         <div className="tile-status">
+          {isSpeaking && !participant.isMuted && (
+            <span className="eq-bars" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+          )}
           {participant.isMuted ? (
             <span className="tile-status-item muted" title="Muted">
               <MicOff size={14} />

@@ -31,6 +31,14 @@ import {
   Sparkles,
   ArrowRight,
   RotateCcw,
+  Tv,
+  Music,
+  PenTool,
+  Code2,
+  Search,
+  Palette,
+  Share2,
+  Zap,
 } from "lucide-react";
 import InlineDevicePicker from "@/components/Room/InlineDevicePicker";
 import { SupabaseSignalingService } from "@/services/signaling/SupabaseSignalingService";
@@ -186,6 +194,9 @@ export default function Room() {
   const [showReactionsMenu, setShowReactionsMenu] = useState(false);
   const [showSoundboardMenu, setShowSoundboardMenu] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState("");
+  const [cmdActiveIdx, setCmdActiveIdx] = useState(0);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
   const [confetti, setConfetti] = useState<ConfettiPiece[]>([]);
   const [typingPeers, setTypingPeers] = useState<Map<string, string>>(new Map());
@@ -284,7 +295,27 @@ export default function Room() {
     if (!isInRoom) {
       setVisitedActivities(new Set(["none"]));
       setUnreadCount(0);
+      setShowCommandPalette(false);
+      return;
     }
+
+    // Warm up lazy activity chunks in the background while idle so tab switching feels instant
+    const preload = () => {
+      void import("@/components/Activities/WatchActivity");
+      void import("@/components/Activities/MusicActivity");
+      void import("@/components/Activities/WhiteboardActivity");
+      void import("@/components/Activities/CodeActivity");
+    };
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === "function") {
+      const id = w.requestIdleCallback(preload, { timeout: 1200 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const t = setTimeout(preload, 350);
+    return () => clearTimeout(t);
   }, [isInRoom]);
 
   // Clear unread count when chat opens & auto-scroll on new messages
@@ -380,11 +411,11 @@ export default function Room() {
     const signaling = new SupabaseSignalingService(participant.id);
     signalingRef.current = signaling;
 
-    const activitySync = new ActivitySyncService(signaling);
-    activitySyncRef.current = activitySync;
-
     const manager = new WebRTCManager(signaling);
     webrtcRef.current = manager;
+
+    const activitySync = new ActivitySyncService(signaling, manager);
+    activitySyncRef.current = activitySync;
 
     const handleIncomingRoomEvent = (peerId: string, msg: any) => {
       if (msg.type === "chat_message") {
@@ -537,6 +568,8 @@ export default function Room() {
               window.dispatchEvent(new CustomEvent("receive_code", { detail: { update: msg.update } }));
             } else if (msg.type === "code_request_sync") {
               window.dispatchEvent(new CustomEvent("request_code_sync", { detail: { fromId: peerId } }));
+            } else if (msg.type === "activity_sync") {
+              activitySync.handleDataMessage(peerId, msg);
             } else {
               handleIncomingRoomEvent(peerId, msg);
             }
@@ -865,11 +898,25 @@ export default function Room() {
     [isScreenSharing, updateScreenShareQuality]
   );
 
-  // ---- Global Keyboard Shortcuts + PTT + Konami Easter Egg ----
+  // ---- Global Keyboard Shortcuts + PTT + Command Palette + Konami Easter Egg ----
   useEffect(() => {
     if (!isInRoom) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdQuery("");
+        setCmdActiveIdx(0);
+        setShowCommandPalette((open) => !open);
+        return;
+      }
+
+      if (showCommandPalette && e.key === "Escape") {
+        e.preventDefault();
+        setShowCommandPalette(false);
+        return;
+      }
+
       // Konami code tracker (works anywhere outside inputs)
       if (!isEditableTarget(e.target)) {
         const expected = KONAMI_SEQ[konamiIdxRef.current];
@@ -929,6 +976,7 @@ export default function Room() {
         e.preventDefault();
         setShowShortcuts((s) => !s);
       } else if (e.key === "Escape") {
+        setShowCommandPalette(false);
         setShowShortcuts(false);
         setShowReactionsMenu(false);
         setShowSoundboardMenu(false);
@@ -952,6 +1000,7 @@ export default function Room() {
   }, [
     isInRoom,
     pttMode,
+    showCommandPalette,
     participant?.displayName,
     setMuteExplicit,
     handleToggleMute,
@@ -1187,8 +1236,16 @@ export default function Room() {
     if (room?.id) {
       navigator.clipboard.writeText(room.id);
       setCopiedId(true);
-      showToast("Room ID copied");
+      showToast("Room code copied");
       setTimeout(() => setCopiedId(false), 1800);
+    }
+  }, [room?.id, showToast]);
+
+  const handleCopyInviteLink = useCallback(() => {
+    if (room?.id) {
+      const url = `${window.location.origin}/?room=${room.id}`;
+      navigator.clipboard.writeText(url);
+      showToast("Invite link copied");
     }
   }, [room?.id, showToast]);
 
@@ -1245,6 +1302,128 @@ export default function Room() {
   const typingList = Array.from(typingPeers.values());
   const activeTheme = THEMES[themeIndex].id;
 
+  const commandActions = [
+    {
+      id: "act-none",
+      label: "Switch to Voice & Video Stage",
+      hint: "Alt+1",
+      group: "Activities",
+      run: () => handleActivityChange("none"),
+    },
+    {
+      id: "act-watch",
+      label: "Open Watch Together",
+      hint: "Alt+2",
+      group: "Activities",
+      run: () => handleActivityChange("watch"),
+    },
+    {
+      id: "act-music",
+      label: "Open Listen Together",
+      hint: "Alt+3",
+      group: "Activities",
+      run: () => handleActivityChange("music"),
+    },
+    {
+      id: "act-board",
+      label: "Open Collaborative Whiteboard",
+      hint: "Alt+4",
+      group: "Activities",
+      run: () => handleActivityChange("whiteboard"),
+    },
+    {
+      id: "act-code",
+      label: "Open Live Code Editor",
+      hint: "Alt+5",
+      group: "Activities",
+      run: () => handleActivityChange("code"),
+    },
+    {
+      id: "ctl-mute",
+      label: isMuted ? "Unmute Microphone" : "Mute Microphone",
+      hint: "M",
+      group: "Controls",
+      run: () => void handleToggleMute(),
+    },
+    {
+      id: "ctl-cam",
+      label: isVideoOn ? "Turn Camera Off" : "Turn Camera On",
+      hint: "V",
+      group: "Controls",
+      run: () => void handleToggleVideo(),
+    },
+    {
+      id: "ctl-ptt",
+      label: pttMode ? "Disable Push-to-Talk" : "Enable Push-to-Talk (Space)",
+      hint: "PTT",
+      group: "Controls",
+      run: () => void handleTogglePttMode(),
+    },
+    {
+      id: "ctl-chat",
+      label: showChat ? "Hide Room Chat" : "Open Room Chat",
+      hint: "C",
+      group: "Controls",
+      run: () => setShowChat((s) => !s),
+    },
+    {
+      id: "inv-link",
+      label: "Copy Invite Link",
+      hint: "Share",
+      group: "Room",
+      run: handleCopyInviteLink,
+    },
+    {
+      id: "inv-code",
+      label: "Copy Room Code",
+      hint: room?.id?.slice(0, 8) || "",
+      group: "Room",
+      run: handleCopyRoomId,
+    },
+    {
+      id: "fx-confetti",
+      label: "Throw Confetti",
+      hint: "Party",
+      group: "Vibe",
+      run: () => {
+        triggerConfetti(true);
+        broadcastRoomEvent({
+          type: "confetti",
+          fromName: participant?.displayName || "Someone",
+        });
+      },
+    },
+    {
+      id: "fx-theme",
+      label: `Cycle Studio Theme (${THEMES[(themeIndex + 1) % THEMES.length].label})`,
+      hint: "Theme",
+      group: "Vibe",
+      run: () => {
+        const nextIdx = (themeIndex + 1) % THEMES.length;
+        setThemeIndex(nextIdx);
+        playSoundboard("chime");
+        showToast(`Theme: ${THEMES[nextIdx].label}`);
+      },
+    },
+    ...SOUNDBOARD_ITEMS.map((item) => ({
+      id: `sfx-${item.id}`,
+      label: `Soundboard: ${item.emoji} ${item.label}`,
+      hint: "SFX",
+      group: "Soundboard",
+      run: () => triggerSound(item.id, item.label),
+    })),
+  ];
+
+  const normalizedQuery = cmdQuery.trim().toLowerCase();
+  const filteredCommands = normalizedQuery
+    ? commandActions.filter(
+        (c) =>
+          c.label.toLowerCase().includes(normalizedQuery) ||
+          c.group.toLowerCase().includes(normalizedQuery)
+      )
+    : commandActions;
+  const clampedActiveIdx = Math.min(cmdActiveIdx, Math.max(0, filteredCommands.length - 1));
+
   return (
     <div
       className="room"
@@ -1300,8 +1479,71 @@ export default function Room() {
               <div><span>Push-to-Talk (when enabled)</span><kbd>Hold Space</kbd></div>
               <div><span>Toggle Chat</span><kbd>C</kbd></div>
               <div><span>Switch Activity</span><kbd>Alt + 1–5</kbd></div>
+              <div><span>Quick Command Palette</span><kbd>Ctrl + K</kbd></div>
               <div><span>Chat Commands</span><code>/help /roll /coin /gg</code></div>
               <div><span>Secret Party Mode</span><code>↑↑↓↓←→←→BA</code></div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showCommandPalette && (
+        <div
+          className="cmdk-backdrop"
+          onClick={() => setShowCommandPalette(false)}
+        >
+          <div
+            className="cmdk-modal"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setCmdActiveIdx((i) => Math.min(filteredCommands.length - 1, i + 1));
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setCmdActiveIdx((i) => Math.max(0, i - 1));
+              } else if (e.key === "Enter" && filteredCommands[clampedActiveIdx]) {
+                e.preventDefault();
+                filteredCommands[clampedActiveIdx].run();
+                setShowCommandPalette(false);
+              }
+            }}
+          >
+            <div className="cmdk-input-wrap">
+              <Search size={16} />
+              <input
+                type="text"
+                autoFocus
+                placeholder="Jump to activity, toggle mic, play sound, switch theme…"
+                value={cmdQuery}
+                onChange={(e) => {
+                  setCmdQuery(e.target.value);
+                  setCmdActiveIdx(0);
+                }}
+              />
+              <kbd>ESC</kbd>
+            </div>
+            <div className="cmdk-list">
+              {filteredCommands.length === 0 ? (
+                <div className="cmdk-empty">No matching actions</div>
+              ) : (
+                filteredCommands.map((cmd, idx) => (
+                  <button
+                    key={cmd.id}
+                    type="button"
+                    className={`cmdk-item ${idx === clampedActiveIdx ? "active" : ""}`}
+                    onMouseEnter={() => setCmdActiveIdx(idx)}
+                    onClick={() => {
+                      cmd.run();
+                      setShowCommandPalette(false);
+                    }}
+                  >
+                    <span className="cmdk-item-group">{cmd.group}</span>
+                    <span className="cmdk-item-label">{cmd.label}</span>
+                    {cmd.hint && <kbd className="cmdk-item-hint">{cmd.hint}</kbd>}
+                  </button>
+                ))
+              )}
             </div>
           </div>
         </div>
@@ -1338,6 +1580,33 @@ export default function Room() {
             </button>
           </div>
           <div className="room-header-actions">
+            <button
+              type="button"
+              className="cmdk-trigger-btn"
+              onClick={() => {
+                setCmdQuery("");
+                setCmdActiveIdx(0);
+                setShowCommandPalette(true);
+              }}
+              title="Quick Command Palette (Ctrl+K)"
+            >
+              <Search size={13} />
+              <span>Quick Actions</span>
+              <kbd>Ctrl K</kbd>
+            </button>
+            <button
+              type="button"
+              className="header-icon-btn"
+              onClick={() => {
+                const nextIdx = (themeIndex + 1) % THEMES.length;
+                setThemeIndex(nextIdx);
+                playUiCue("unmute");
+                showToast(`Theme: ${THEMES[nextIdx].label}`);
+              }}
+              title={`Theme: ${THEMES[themeIndex].label}`}
+            >
+              <Palette size={15} />
+            </button>
             <span className="participant-count">
               <Users size={14} />
               {room?.participants.length || 0}
@@ -1364,7 +1633,7 @@ export default function Room() {
           </div>
         </header>
 
-        <div className="room-content">
+        <div className={`room-content ${currentActivity === "none" ? "stage-mode" : ""}`}>
           <ParticipantGrid
             participants={room?.participants || []}
             localParticipant={participant ?? undefined}
@@ -1373,6 +1642,94 @@ export default function Room() {
             remoteStreams={remoteStreams}
             audioOutputId={audioOutputId}
           />
+
+          {currentActivity === "none" && (
+            <section className="stage-hub" aria-label="Quick room actions">
+              <div className="stage-hub-bar">
+                <div className="stage-hub-meta">
+                  <Zap size={14} />
+                  <span>Ready to hang out — launch a shared space or invite friends</span>
+                </div>
+                <div className="stage-hub-invite">
+                  <button
+                    type="button"
+                    className="stage-invite-btn"
+                    onClick={handleCopyInviteLink}
+                  >
+                    <Share2 size={13} />
+                    <span>Copy Invite Link</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="stage-invite-btn secondary"
+                    onClick={handleCopyRoomId}
+                  >
+                    {copiedId ? <Check size={13} /> : <Copy size={13} />}
+                    <span>{copiedId ? "Copied" : "Copy Code"}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="stage-quick-grid">
+                <button
+                  type="button"
+                  className="stage-quick-card"
+                  onClick={() => handleActivityChange("watch")}
+                >
+                  <span className="stage-card-icon watch">
+                    <Tv size={18} />
+                  </span>
+                  <div className="stage-card-body">
+                    <strong>Watch Together</strong>
+                    <span>Sync videos, YouTube &amp; streams</span>
+                  </div>
+                  <kbd>Alt+2</kbd>
+                </button>
+                <button
+                  type="button"
+                  className="stage-quick-card"
+                  onClick={() => handleActivityChange("music")}
+                >
+                  <span className="stage-card-icon music">
+                    <Music size={18} />
+                  </span>
+                  <div className="stage-card-body">
+                    <strong>Listen Together</strong>
+                    <span>Shared queue &amp; spatial vibes</span>
+                  </div>
+                  <kbd>Alt+3</kbd>
+                </button>
+                <button
+                  type="button"
+                  className="stage-quick-card"
+                  onClick={() => handleActivityChange("whiteboard")}
+                >
+                  <span className="stage-card-icon board">
+                    <PenTool size={18} />
+                  </span>
+                  <div className="stage-card-body">
+                    <strong>Whiteboard</strong>
+                    <span>Instant infinite P2P canvas</span>
+                  </div>
+                  <kbd>Alt+4</kbd>
+                </button>
+                <button
+                  type="button"
+                  className="stage-quick-card"
+                  onClick={() => handleActivityChange("code")}
+                >
+                  <span className="stage-card-icon code">
+                    <Code2 size={18} />
+                  </span>
+                  <div className="stage-card-body">
+                    <strong>Code Together</strong>
+                    <span>Live multiplayer Monaco editor</span>
+                  </div>
+                  <kbd>Alt+5</kbd>
+                </button>
+              </div>
+            </section>
+          )}
 
           <Suspense
             fallback={
@@ -1858,6 +2215,10 @@ function LandingPage({
     <div className="landing">
       <div className="landing-card">
         <div className="landing-logo">
+          <div className="landing-status-pill">
+            <span className="status-dot" />
+            <span>P2P WebRTC • Instant Spaces</span>
+          </div>
           <div className="landing-emblem">
             <svg width="36" height="36" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <rect x="2" y="2" width="20" height="20" rx="6" fill="var(--accent)" />
@@ -1867,6 +2228,11 @@ function LandingPage({
           </div>
           <h1>Kith</h1>
           <p>Zero-account voice, HD screenshare, and shared spaces—100% peer-to-peer.</p>
+          <div className="landing-pills">
+            <span>Sub-15ms Sync</span>
+            <span>Watch &amp; Listen</span>
+            <span>Canvas &amp; Code</span>
+          </div>
         </div>
 
         {mode === "choose" && (

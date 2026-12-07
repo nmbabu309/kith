@@ -1,8 +1,25 @@
 import { useEffect, useState } from "react";
 
+let sharedAnalyserCtx: AudioContext | null = null;
+
+function getSharedAnalyserContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAnalyserCtx || sharedAnalyserCtx.state === "closed") {
+    sharedAnalyserCtx = new AudioCtx();
+  }
+  if (sharedAnalyserCtx.state === "suspended") {
+    sharedAnalyserCtx.resume().catch(() => {});
+  }
+  return sharedAnalyserCtx;
+}
+
 /**
- * Monitors the first live audio track in a MediaStream using Web Audio AnalyserNode
- * and returns true when voice energy crosses a speech threshold.
+ * Monitors the first live audio track in a MediaStream using a shared singleton
+ * Web Audio AnalyserNode and returns true when voice energy crosses threshold.
  */
 export function useSpeakingDetector(
   stream: MediaStream | null | undefined,
@@ -23,27 +40,25 @@ export function useSpeakingDetector(
       return;
     }
 
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+    const ctx = getSharedAnalyserContext();
+    if (!ctx) return;
 
-    let ctx: AudioContext | null = null;
+    let source: MediaStreamAudioSourceNode | null = null;
+    let analyser: AnalyserNode | null = null;
     let timer: ReturnType<typeof setInterval> | null = null;
 
     try {
-      ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(new MediaStream([audioTrack]));
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.5;
+      source = ctx.createMediaStreamSource(new MediaStream([audioTrack]));
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 128;
+      analyser.smoothingTimeConstant = 0.45;
       source.connect(analyser);
 
       const bins = new Uint8Array(analyser.frequencyBinCount);
       let holdFrames = 0;
 
       timer = setInterval(() => {
-        if (!audioTrack.enabled) {
+        if (!audioTrack.enabled || !analyser) {
           setIsSpeaking(false);
           return;
         }
@@ -60,15 +75,18 @@ export function useSpeakingDetector(
         } else {
           setIsSpeaking(false);
         }
-      }, 90);
+      }, 80);
     } catch {
       setIsSpeaking(false);
     }
 
     return () => {
       if (timer) clearInterval(timer);
-      if (ctx && ctx.state !== "closed") {
-        ctx.close().catch(() => {});
+      try {
+        source?.disconnect();
+        analyser?.disconnect();
+      } catch {
+        /* already disconnected */
       }
       setIsSpeaking(false);
     };
