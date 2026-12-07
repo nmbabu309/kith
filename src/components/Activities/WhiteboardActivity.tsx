@@ -30,6 +30,26 @@ class WhiteboardErrorBoundary extends Component<
 > {
   state: { error: string | null } = { error: null };
 
+  private onCspViolation = (e: SecurityPolicyViolationEvent) => {
+    if (
+      e.blockedURI?.includes("tldraw") ||
+      e.sourceFile?.includes("tldraw") ||
+      e.sourceFile?.includes("Whiteboard")
+    ) {
+      this.setState({
+        error: `Blocked by WebView security policy (${e.violatedDirective}): ${e.blockedURI || "inline resource"}`,
+      });
+    }
+  };
+
+  componentDidMount() {
+    window.addEventListener("securitypolicyviolation", this.onCspViolation);
+  }
+
+  componentWillUnmount() {
+    window.removeEventListener("securitypolicyviolation", this.onCspViolation);
+  }
+
   static getDerivedStateFromError(err: Error) {
     return { error: err?.message || "Whiteboard failed to initialize" };
   }

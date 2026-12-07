@@ -1781,51 +1781,50 @@ export default function Room() {
                   </span>
                   <div className="stage-card-body">
                     <strong>Watch Together</strong>
-                    <span>Sync videos, YouTube &amp; streams</span>
+                    <span>Sync videos, YouTube &amp; magnets</span>
                   </div>
-                  <kbd>Alt+2</kbd>
                 </button>
                 <button
                   type="button"
                   className="stage-quick-card"
                   onClick={() => handleActivityChange("music")}
+                  title="Listen Together (Alt+3)"
                 >
                   <span className="stage-card-icon music">
                     <Music size={18} />
                   </span>
                   <div className="stage-card-body">
                     <strong>Listen Together</strong>
-                    <span>Shared queue &amp; spatial vibes</span>
+                    <span>Shared queue &amp; spatial audio</span>
                   </div>
-                  <kbd>Alt+3</kbd>
                 </button>
                 <button
                   type="button"
                   className="stage-quick-card"
                   onClick={() => handleActivityChange("whiteboard")}
+                  title="Whiteboard & Draw & Guess (Alt+4)"
                 >
                   <span className="stage-card-icon board">
                     <PenTool size={18} />
                   </span>
                   <div className="stage-card-body">
                     <strong>Whiteboard</strong>
-                    <span>Instant infinite P2P canvas</span>
+                    <span>Infinite P2P canvas &amp; games</span>
                   </div>
-                  <kbd>Alt+4</kbd>
                 </button>
                 <button
                   type="button"
                   className="stage-quick-card"
                   onClick={() => handleActivityChange("code")}
+                  title="Code Together (Alt+5)"
                 >
                   <span className="stage-card-icon code">
                     <Code2 size={18} />
                   </span>
                   <div className="stage-card-body">
                     <strong>Code Together</strong>
-                    <span>Live multiplayer Monaco editor</span>
+                    <span>Live multiplayer code space</span>
                   </div>
-                  <kbd>Alt+5</kbd>
                 </button>
               </div>
             </section>
@@ -1840,24 +1839,14 @@ export default function Room() {
           >
             {visitedActivities.has("watch") && (
               <div
-                className="activity-slot"
-                style={{
-                  zIndex: currentActivity === "watch" ? 2 : -1,
-                  visibility: currentActivity === "watch" ? "visible" : "hidden",
-                  pointerEvents: currentActivity === "watch" ? "auto" : "none",
-                }}
+                className={`activity-slot ${currentActivity === "watch" ? "is-active" : "is-hidden"}`}
               >
                 <WatchActivity activitySync={activitySyncRef.current} />
               </div>
             )}
             {visitedActivities.has("music") && (
               <div
-                className="activity-slot"
-                style={{
-                  zIndex: currentActivity === "music" ? 2 : -1,
-                  visibility: currentActivity === "music" ? "visible" : "hidden",
-                  pointerEvents: currentActivity === "music" ? "auto" : "none",
-                }}
+                className={`activity-slot ${currentActivity === "music" ? "is-active" : "is-hidden"}`}
               >
                 <MusicActivity
                   activitySync={activitySyncRef.current}
@@ -1868,24 +1857,14 @@ export default function Room() {
             )}
             {visitedActivities.has("whiteboard") && (
               <div
-                className="activity-slot"
-                style={{
-                  zIndex: currentActivity === "whiteboard" ? 2 : -1,
-                  visibility: currentActivity === "whiteboard" ? "visible" : "hidden",
-                  pointerEvents: currentActivity === "whiteboard" ? "auto" : "none",
-                }}
+                className={`activity-slot ${currentActivity === "whiteboard" ? "is-active" : "is-hidden"}`}
               >
                 <WhiteboardActivity activitySync={activitySyncRef.current} />
               </div>
             )}
             {visitedActivities.has("code") && (
               <div
-                className="activity-slot"
-                style={{
-                  zIndex: currentActivity === "code" ? 2 : -1,
-                  visibility: currentActivity === "code" ? "visible" : "hidden",
-                  pointerEvents: currentActivity === "code" ? "auto" : "none",
-                }}
+                className={`activity-slot ${currentActivity === "code" ? "is-active" : "is-hidden"}`}
               >
                 <CodeActivity />
               </div>
@@ -2363,24 +2342,15 @@ function LandingPage({
     <div className="landing">
       <div className="landing-card">
         <div className="landing-logo">
-          <div className="landing-status-pill">
-            <span className="status-dot" />
-            <span>P2P WebRTC • Instant Spaces</span>
-          </div>
           <div className="landing-emblem">
-            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <rect x="2" y="2" width="20" height="20" rx="6" fill="var(--accent)" />
               <circle cx="9.5" cy="12" r="3.2" stroke="white" strokeWidth="1.9" />
               <circle cx="14.5" cy="12" r="3.2" stroke="white" strokeWidth="1.9" strokeOpacity="0.85" />
             </svg>
           </div>
           <h1>Kith</h1>
-          <p>Zero-account voice, HD screenshare, and shared spaces—100% peer-to-peer.</p>
-          <div className="landing-pills">
-            <span>Sub-15ms Sync</span>
-            <span>Watch &amp; Listen</span>
-            <span>Canvas &amp; Code</span>
-          </div>
+          <p>A calm, instant room to watch, listen, and create together.</p>
         </div>
 
         {mode === "choose" && (
