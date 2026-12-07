@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect } from "react";
 import { Play, Pause, SkipBack, SkipForward, Music, Link, X, RefreshCw, Download } from "lucide-react";
 import type { ActivitySyncService } from "@/services/activities/ActivitySyncService";
 import { useRoomStore } from "@/stores/roomStore";
+import { getYouTubeId } from "./players/YouTubePlayer";
 
 interface MusicActivityProps {
   activitySync: ActivitySyncService | null;
@@ -15,12 +16,6 @@ export default function MusicActivity({ activitySync, onStopLocalStream }: Music
   const [localFileObj, setLocalFileObj] = useState<File | null>(null);
 
   const isHost = musicState.hostId === participant?.id;
-
-  const getYouTubeId = (url: string): string | null => {
-    const match = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
-    return match ? match[1] : null;
-  };
-
   const youtubeId = musicState.url ? getYouTubeId(musicState.url) : null;
   const isDirectAudio = musicState.url && !youtubeId;
 
@@ -40,9 +35,11 @@ export default function MusicActivity({ activitySync, onStopLocalStream }: Music
   const handleLoadTrack = () => {
     const url = inputUrl.trim();
     if (!url) return;
+    const title = getYouTubeId(url) ? "YouTube Audio" : url.split("/").pop() || url;
     
     setMusicState({
       url,
+      title,
       isLocalFile: false,
       hostId: participant?.id || null,
       playing: false,
@@ -50,7 +47,7 @@ export default function MusicActivity({ activitySync, onStopLocalStream }: Music
       duration: 0
     });
     
-    activitySync?.broadcast("music", "load", { url, isLocalFile: false });
+    activitySync?.broadcast("music", "load", { url, title, isLocalFile: false });
   };
 
   const handleClearTrack = () => {
@@ -58,6 +55,7 @@ export default function MusicActivity({ activitySync, onStopLocalStream }: Music
     
     setMusicState({
       url: "",
+      title: "",
       isLocalFile: false,
       playing: false,
       time: 0,
@@ -82,6 +80,7 @@ export default function MusicActivity({ activitySync, onStopLocalStream }: Music
     
     setMusicState({
       url,
+      title: file.name,
       isLocalFile: true,
       hostId: participant?.id || null,
       playing: false,
@@ -89,7 +88,7 @@ export default function MusicActivity({ activitySync, onStopLocalStream }: Music
       duration: 0
     });
     
-    activitySync?.broadcast("music", "load", { url: file.name, isLocalFile: true });
+    activitySync?.broadcast("music", "load", { url: file.name, title: file.name, isLocalFile: true });
   };
 
   const togglePlay = useCallback(() => {
@@ -192,7 +191,7 @@ export default function MusicActivity({ activitySync, onStopLocalStream }: Music
             <div className="music-details">
               <div className="music-track-info">
                 <div className="music-title">
-                  {youtubeId ? "YouTube Audio" : musicState.url.split('/').pop() || "Audio Track"}
+                  {musicState.title || (youtubeId ? "YouTube Audio" : musicState.url.split('/').pop() || "Audio Track")}
                 </div>
                 <div className="music-artist">Synchronized Listening</div>
               </div>
@@ -214,26 +213,16 @@ export default function MusicActivity({ activitySync, onStopLocalStream }: Music
                   {musicState.isLocalFile && !isHost && (
                     <div style={{ display: "flex", justifyContent: "center", marginBottom: "16px" }}>
                       <button 
-                        className="icon-btn" 
+                        className="music-sync-btn" 
                         title="Request download from host"
                         onClick={() => activitySync?.broadcast("music", "request_download", {})}
-                        style={{
-                          backgroundColor: "var(--bg-tertiary)",
-                          padding: "8px 16px",
-                          borderRadius: "20px",
-                          fontSize: "13px",
-                          fontWeight: 600,
-                          width: "auto",
-                          display: "flex",
-                          alignItems: "center"
-                        }}
                       >
-                        <Download size={16} style={{ marginRight: "6px" }} /> Download File
+                        <Download size={15} /> Download File
                       </button>
                     </div>
                   )}
 
-                  <div className="music-controls">
+                  <div className="music-controls-row">
                     <button className="music-seek-btn" onClick={() => seek(-10)}>
                       <SkipBack size={20} />
                     </button>

@@ -1,6 +1,7 @@
-import { initSupabase } from "@/lib/supabase";
+import { ensureAuthSession, initSupabase } from "@/lib/supabase";
+import { primeAppPermissions } from "@/utils/permissions";
 import Room from "@/components/Room/Room";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export default function App() {
   const envUrl = import.meta.env.VITE_SUPABASE_URL;
@@ -11,13 +12,25 @@ export default function App() {
   const url = envUrl || localUrl;
   const key = envKey || localKey;
 
-  if (!url || !key) {
-    return <SupabaseSetup />;
-  }
+  const initialized = (() => {
+    if (!url || !key) return false;
+    try {
+      initSupabase(url, key);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
 
-  try {
-    initSupabase(url, key);
-  } catch {
+  // Pre-warm anonymous auth and browser media/notification permissions on startup
+  useEffect(() => {
+    void primeAppPermissions();
+    if (initialized) {
+      ensureAuthSession().catch(() => {});
+    }
+  }, [initialized]);
+
+  if (!initialized) {
     return <SupabaseSetup />;
   }
 

@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Tldraw, createTLStore, defaultShapeUtils, TLRecord } from "tldraw";
+import { getAssetUrls } from "@tldraw/assets/selfHosted";
 import "tldraw/tldraw.css";
-import { useRoomStore } from "@/stores/roomStore";
 
 // Only sync structural records, ignore ephemeral things like mouse pointers, cameras, and user instances
 const isShareable = (record: TLRecord) => {
@@ -11,7 +11,7 @@ const isShareable = (record: TLRecord) => {
 export default function WhiteboardActivity() {
   const [store] = useState(() => createTLStore({ shapeUtils: defaultShapeUtils }));
   const [storeReady, setStoreReady] = useState(false);
-  const participant = useRoomStore(s => s.participant);
+  const assetUrls = useMemo(() => getAssetUrls({ baseUrl: "/tldraw" }), []);
 
   useEffect(() => {
     // 1. Listen for local changes and broadcast them
@@ -117,7 +117,13 @@ export default function WhiteboardActivity() {
 
   return (
     <div className="whiteboard-activity" style={{ inset: 0, position: "absolute", width: "100%", height: "100%" }}>
-      <Tldraw store={store} />
+      <Tldraw
+        store={store}
+        assetUrls={assetUrls}
+        onMount={(editor) => {
+          editor.user.updateUserPreferences({ colorScheme: "dark" });
+        }}
+      />
     </div>
   );
 }

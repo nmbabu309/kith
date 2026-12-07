@@ -164,6 +164,7 @@ export default function FloatingScreenShare({ shares }: FloatingScreenShareProps
             stream={pinnedShare.stream}
             muted={!hasAudio || isAudioMuted}
             onStatsChange={setStreamStats}
+            onAutoplayMuted={() => setIsAudioMuted(true)}
           />
         </div>
 
@@ -231,10 +232,12 @@ function VideoPlayer({
   stream,
   muted = true,
   onStatsChange,
+  onAutoplayMuted,
 }: {
   stream: MediaStream;
   muted?: boolean;
   onStatsChange?: (label: string) => void;
+  onAutoplayMuted?: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -248,6 +251,7 @@ function VideoPlayer({
       // If unmuted autoplay is blocked, start muted and let user unmute.
       if (!muted) {
         video.muted = true;
+        onAutoplayMuted?.();
         video.play().catch(() => {});
       }
     });

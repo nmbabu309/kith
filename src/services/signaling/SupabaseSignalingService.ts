@@ -63,24 +63,32 @@ export class SupabaseSignalingService {
     });
 
     await new Promise<void>((resolve, reject) => {
+      let settled = false;
       this.channel!.subscribe(async (status) => {
+        if (settled) return;
         if (status === "SUBSCRIBED") {
+          settled = true;
           this.isSubscribed = true;
-          // Track our own presence
-          await this.channel!.track({
-            participantId: this.participantId,
-            displayName: this.participantName,
-          });
-          
+          try {
+            // Track our own presence
+            await this.channel!.track({
+              participantId: this.participantId,
+              displayName: this.participantName,
+            });
+          } catch {
+            /* presence track failure shouldn't block broadcast signaling */
+          }
+
           // Announce join
-          this.sendRaw({
+          this.send({
             type: "participant_joined",
             participantId: this.participantId,
             displayName: this.participantName,
           });
           resolve();
-        } else if (status === "CHANNEL_ERROR") {
-          reject(new Error("Failed to subscribe to signaling channel"));
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          settled = true;
+          reject(new Error(`Failed to subscribe to signaling channel (${status})`));
         }
       });
     });

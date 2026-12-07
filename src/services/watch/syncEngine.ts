@@ -88,6 +88,7 @@ export class WatchSyncEngine {
 
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private correctionTimer: ReturnType<typeof setInterval> | null = null;
+  private readyTimer: ReturnType<typeof setTimeout> | null = null;
 
   private lastCmdAppliedAt = 0;
   private lastSeekAt = 0;
@@ -126,6 +127,7 @@ export class WatchSyncEngine {
     if (this.unsub) this.unsub();
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.correctionTimer) clearInterval(this.correctionTimer);
+    if (this.readyTimer) clearTimeout(this.readyTimer);
     this.listeners.clear();
     this.player = null;
   }
@@ -292,19 +294,25 @@ export class WatchSyncEngine {
       this.lastAppliedRate = 1;
       this.lastSeekAt = 0;
       this.lastCmdAppliedAt = now;
+      if (this.readyTimer) {
+        clearTimeout(this.readyTimer);
+        this.readyTimer = null;
+      }
       if (!this.st.url) {
         this.waitingReady = false;
         this.o.onClosed?.();
       } else {
-        // Enter ready-up gate; DJ (or loader in shared mode) starts everyone later.
+        // Enter ready-up gate; DJ (or timeout) starts everyone once loaded.
         this.waitingReady = true;
         this.selfReady = false;
-        this.readyIds = new Set([this.o.myId]);
+        this.readyIds = new Set();
         this.readyStartedAt = now;
-        if (fromId === this.o.myId) {
-          this.readyIds.add(this.o.myId); // local loader counts itself
-        }
-        this.broadcast("ready", { epoch: this.st.epoch });
+        const timeoutDelay = this.isDj() ? READY_TIMEOUT_MS + 50 : READY_TIMEOUT_MS + 1550;
+        this.readyTimer = setTimeout(() => {
+          this.readyTimer = null;
+          if (this.isDj()) this.maybeStartPlayback();
+          else this.checkReadyTimeout();
+        }, timeoutDelay);
       }
       this.emit();
       return;
@@ -433,6 +441,10 @@ export class WatchSyncEngine {
     const timedOut = Date.now() - this.readyStartedAt > READY_TIMEOUT_MS;
     if ((allReady || timedOut) && this.st.url) {
       this.waitingReady = false;
+      if (this.readyTimer) {
+        clearTimeout(this.readyTimer);
+        this.readyTimer = null;
+      }
       // Small delay so late-ready clients finish painting the first frame.
       setTimeout(() => this.commandPlay(), 250);
       this.emit();

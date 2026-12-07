@@ -1,9 +1,22 @@
 import { useEffect, useRef, useState } from "react";
-import Editor from "@monaco-editor/react";
+import Editor, { loader } from "@monaco-editor/react";
+import * as monaco from "monaco-editor";
+import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
+import tsWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker";
 import * as Y from "yjs";
 import { MonacoBinding } from "y-monaco";
 import { Play, Terminal as TerminalIcon } from "lucide-react";
-import { useRoomStore } from "@/stores/roomStore";
+
+// Bundle Monaco locally instead of loading from jsDelivr CDN (CSP + offline safe)
+(self as any).MonacoEnvironment = {
+  getWorker(_: string, label: string) {
+    if (label === "typescript" || label === "javascript") {
+      return new tsWorker();
+    }
+    return new editorWorker();
+  },
+};
+loader.config({ monaco });
 
 // Piston API language versions
 const LANGUAGE_VERSIONS: Record<string, string> = {
@@ -23,23 +36,31 @@ export default function CodeActivity() {
   const editorRef = useRef<any>(null);
   const ydocRef = useRef<Y.Doc | null>(null);
   const ytextRef = useRef<Y.Text | null>(null);
+  const ymetaRef = useRef<Y.Map<string> | null>(null);
   const bindingRef = useRef<MonacoBinding | null>(null);
-  const isUpdatingRef = useRef(false);
-  
-  const participant = useRoomStore((s) => s.participant);
 
   useEffect(() => {
     // 1. Initialize Yjs Doc
     const doc = new Y.Doc();
     const ytext = doc.getText("monaco");
+    const ymeta = doc.getMap<string>("meta");
     
     ydocRef.current = doc;
     ytextRef.current = ytext;
+    ymetaRef.current = ymeta;
+
+    const handleMetaChange = () => {
+      const syncedLang = ymeta.get("language");
+      if (syncedLang) {
+        setLanguage(syncedLang);
+      }
+    };
+    ymeta.observe(handleMetaChange);
 
     // 2. Listen for local Yjs updates and broadcast them
-    doc.on("update", (update: Uint8Array) => {
+    doc.on("update", (update: Uint8Array, origin: unknown) => {
       // Don't broadcast if this update was triggered by an incoming WebRTC message
-      if (isUpdatingRef.current) return;
+      if (origin === "remote") return;
 
       // Convert Uint8Array to base64 for JSON serialization
       let binary = '';
@@ -64,9 +85,7 @@ export default function CodeActivity() {
           bytes[i] = binary.charCodeAt(i);
         }
         
-        isUpdatingRef.current = true;
-        Y.applyUpdate(ydocRef.current, bytes);
-        isUpdatingRef.current = false;
+        Y.applyUpdate(ydocRef.current, bytes, "remote");
       } catch (err) {
         console.error("Failed to apply Yjs update", err);
       }
@@ -96,11 +115,13 @@ export default function CodeActivity() {
     window.addEventListener("request_code_sync", handleRequestCodeSync);
 
     // 5. Request sync when opening code activity
-    setTimeout(() => {
+    const syncTimer = setTimeout(() => {
       window.dispatchEvent(new CustomEvent("broadcast_request_code_sync"));
     }, 1000);
 
     return () => {
+      clearTimeout(syncTimer);
+      ymeta.unobserve(handleMetaChange);
       window.removeEventListener("receive_code", handleReceiveCode);
       window.removeEventListener("request_code_sync", handleRequestCodeSync);
       if (bindingRef.current) bindingRef.current.destroy();
@@ -161,14 +182,18 @@ export default function CodeActivity() {
   };
 
   return (
-    <div className="code-activity" style={{ display: "flex", flexDirection: "column", height: "100%", background: "#1e1e1e" }}>
+    <div className="code-activity">
       {/* Toolbar */}
-      <div className="code-toolbar" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 16px", background: "#252526", borderBottom: "1px solid #3c3c3c" }}>
-        <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
-          <select 
-            value={language} 
-            onChange={(e) => setLanguage(e.target.value)}
-            style={{ background: "#3c3c3c", color: "white", border: "none", padding: "4px 8px", borderRadius: "4px" }}
+      <div className="code-toolbar">
+        <div className="code-toolbar-left">
+          <select
+            className="code-select"
+            value={language}
+            onChange={(e) => {
+              const nextLang = e.target.value;
+              setLanguage(nextLang);
+              ymetaRef.current?.set("language", nextLang);
+            }}
           >
             <option value="javascript">JavaScript (Node)</option>
             <option value="typescript">TypeScript</option>
@@ -176,30 +201,29 @@ export default function CodeActivity() {
             <option value="java">Java</option>
             <option value="cpp">C++</option>
           </select>
-          <span style={{ color: "#858585", fontSize: "13px" }}>Shared Editor</span>
+          <span className="code-subtitle">Synced Editor (CRDT)</span>
         </div>
-        
-        <div style={{ display: "flex", gap: "8px" }}>
-          <button 
+
+        <div className="code-toolbar-right">
+          <button
+            className={`code-console-btn ${showTerminal ? "active" : ""}`}
             onClick={() => setShowTerminal(!showTerminal)}
-            style={{ display: "flex", alignItems: "center", gap: "6px", background: "transparent", color: "#ccc", border: "none", cursor: "pointer", padding: "4px 8px" }}
           >
             <TerminalIcon size={14} /> Console
           </button>
-          <button 
+          <button
+            className="code-run-btn"
             onClick={executeCode}
             disabled={isRunning}
-            style={{ display: "flex", alignItems: "center", gap: "6px", background: "#0e639c", color: "white", border: "none", borderRadius: "4px", padding: "4px 12px", cursor: isRunning ? "not-allowed" : "pointer", opacity: isRunning ? 0.7 : 1 }}
           >
-            <Play size={14} /> {isRunning ? "Running..." : "Run Code"}
+            <Play size={14} /> {isRunning ? "Running…" : "Run Code"}
           </button>
         </div>
       </div>
 
       {/* Editor & Terminal Container */}
-      <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-        {/* Monaco Editor */}
-        <div style={{ flex: 1, minHeight: 0 }}>
+      <div className="code-workspace">
+        <div className="code-editor-wrap">
           <Editor
             height="100%"
             theme="vs-dark"
@@ -209,19 +233,16 @@ export default function CodeActivity() {
               minimap: { enabled: false },
               fontSize: 14,
               wordWrap: "on",
-              padding: { top: 16 },
+              padding: { top: 14 },
               automaticLayout: true,
             }}
           />
         </div>
 
-        {/* Terminal Output */}
         {showTerminal && (
-          <div style={{ height: "30%", borderTop: "1px solid #3c3c3c", background: "#1e1e1e", display: "flex", flexDirection: "column" }}>
-            <div style={{ padding: "4px 12px", background: "#252526", color: "#ccc", fontSize: "12px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-              Terminal Output
-            </div>
-            <pre style={{ flex: 1, margin: 0, padding: "12px", color: "#fff", fontFamily: "monospace", fontSize: "13px", overflowY: "auto", whiteSpace: "pre-wrap" }}>
+          <div className="code-terminal">
+            <div className="code-terminal-header">Terminal Output</div>
+            <pre className="code-terminal-body">
               {output || "Ready. Click 'Run Code' to execute."}
             </pre>
           </div>

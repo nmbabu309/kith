@@ -4,6 +4,7 @@ import type { Participant, Room, ActivityType } from "@/types";
 // ---- Chat ----
 
 export interface ChatMessage {
+  id?: string;
   fromId: string;
   fromName: string;
   text: string;
@@ -15,6 +16,7 @@ export interface ChatMessage {
 
 export interface MusicState {
   url: string;
+  title?: string;
   playing: boolean;
   time: number;
   duration: number;
@@ -57,6 +59,8 @@ interface RoomActions {
   setRoom: (room: Room, participant: Participant) => void;
   clearRoom: () => void;
   updateParticipants: (participants: Participant[]) => void;
+  upsertParticipant: (participant: Participant) => void;
+  updateParticipantFields: (participantId: string, fields: Partial<Participant>) => void;
   removeParticipant: (participantId: string) => void;
 
   // Music
@@ -90,6 +94,7 @@ const initialState: RoomState = {
   isInRoom: false,
   musicState: {
     url: "",
+    title: "",
     playing: false,
     time: 0,
     duration: 0,
@@ -132,6 +137,37 @@ export const useRoomStore = create<RoomState & RoomActions>((set, get) => ({
       };
     }),
 
+  upsertParticipant: (incoming) =>
+    set((state) => {
+      if (!state.room) return state;
+      const exists = state.room.participants.some((p) => p.id === incoming.id);
+      const participants = exists
+        ? state.room.participants.map((p) => (p.id === incoming.id ? incoming : p))
+        : [...state.room.participants, incoming];
+      const participant =
+        state.participant?.id === incoming.id ? incoming : state.participant;
+      return {
+        room: { ...state.room, participants },
+        participant,
+      };
+    }),
+
+  updateParticipantFields: (participantId, fields) =>
+    set((state) => {
+      if (!state.room) return state;
+      const participants = state.room.participants.map((p) =>
+        p.id === participantId ? { ...p, ...fields } : p
+      );
+      const participant =
+        state.participant?.id === participantId
+          ? { ...state.participant, ...fields }
+          : state.participant;
+      return {
+        room: { ...state.room, participants },
+        participant,
+      };
+    }),
+
   removeParticipant: (participantId) =>
     set((state) => {
       if (!state.room) return state;
@@ -162,9 +198,14 @@ export const useRoomStore = create<RoomState & RoomActions>((set, get) => ({
   // ---- Chat ----
 
   addChatMessage: (msg) =>
-    set((state) => ({
-      chatMessages: [...state.chatMessages, msg],
-    })),
+    set((state) => {
+      if (msg.id && state.chatMessages.some((m) => m.id === msg.id)) {
+        return state;
+      }
+      return {
+        chatMessages: [...state.chatMessages, msg],
+      };
+    }),
 
   clearChat: () => set({ chatMessages: [] }),
 

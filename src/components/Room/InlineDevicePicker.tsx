@@ -1,9 +1,15 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { Mic, Volume2, ChevronDown } from "lucide-react";
+import { Mic, Volume2, ChevronDown, ShieldAlert } from "lucide-react";
+import {
+  getPermissionsSnapshot,
+  probeAudioPermission,
+  type PermissionStateLike,
+} from "@/utils/permissions";
 
 interface DeviceInfo {
   deviceId: string;
   label: string;
+  isFallback?: boolean;
 }
 
 interface InlineDevicePickerProps {
@@ -11,6 +17,8 @@ interface InlineDevicePickerProps {
   onAudioOutputChange: (deviceId: string) => void;
   currentAudioInput: string;
   currentAudioOutput: string;
+  refreshKey?: number;
+  activeStream?: MediaStream | null;
 }
 
 export default function InlineDevicePicker({
@@ -18,9 +26,13 @@ export default function InlineDevicePicker({
   onAudioOutputChange,
   currentAudioInput,
   currentAudioOutput,
+  refreshKey = 0,
+  activeStream = null,
 }: InlineDevicePickerProps) {
   const [audioInputs, setAudioInputs] = useState<DeviceInfo[]>([]);
   const [audioOutputs, setAudioOutputs] = useState<DeviceInfo[]>([]);
+  const [micPerm, setMicPerm] = useState<PermissionStateLike>("prompt");
+  const [hasUnlabeledHardware, setHasUnlabeledHardware] = useState(false);
   const [showMicDropdown, setShowMicDropdown] = useState(false);
   const [showSpeakerDropdown, setShowSpeakerDropdown] = useState(false);
   const micRef = useRef<HTMLDivElement>(null);
@@ -28,30 +40,101 @@ export default function InlineDevicePicker({
 
   const refreshDevices = useCallback(async () => {
     try {
+      const snap = await getPermissionsSnapshot();
+      setMicPerm(snap.microphone);
+
+      if (!navigator.mediaDevices?.enumerateDevices) {
+        setAudioInputs([]);
+        setAudioOutputs([]);
+        return;
+      }
+
       const devices = await navigator.mediaDevices.enumerateDevices();
-      setAudioInputs(
-        devices
-          .filter((d) => d.kind === "audioinput" && d.deviceId)
-          .map((d, i) => ({
-            deviceId: d.deviceId,
-            label: d.label || `Microphone ${i + 1}`,
-          }))
+      const rawInputs = devices.filter((d) => d.kind === "audioinput");
+      const rawOutputs = devices.filter((d) => d.kind === "audiooutput");
+
+      const validInputs: DeviceInfo[] = rawInputs
+        .filter((d) => Boolean(d.deviceId))
+        .map((d, i) => ({
+          deviceId: d.deviceId,
+          label: d.label || `Microphone ${i + 1}`,
+        }));
+
+      // Fallback if permission was just granted or browser hides deviceId until stream starts
+      if (validInputs.length === 0 && activeStream) {
+        const track = activeStream.getAudioTracks()[0];
+        if (track) {
+          const settingsId = track.getSettings?.().deviceId || "default";
+          validInputs.push({
+            deviceId: settingsId,
+            label: track.label || "Default Microphone",
+            isFallback: true,
+          });
+        }
+      }
+
+      const validOutputs: DeviceInfo[] = rawOutputs
+        .filter((d) => Boolean(d.deviceId))
+        .map((d, i) => ({
+          deviceId: d.deviceId,
+          label: d.label || `Speaker ${i + 1}`,
+        }));
+
+      // Browsers like Firefox/Safari/some WebViews don't list audiooutput devices via enumerateDevices
+      // even though audio playback works via the system default output.
+      const supportsSinkSelection =
+        typeof HTMLMediaElement !== "undefined" &&
+        "setSinkId" in HTMLMediaElement.prototype;
+      if (validOutputs.length === 0 && (!supportsSinkSelection || snap.microphone === "granted")) {
+        validOutputs.push({
+          deviceId: "default",
+          label: "System Default Speaker",
+          isFallback: true,
+        });
+      }
+
+      setHasUnlabeledHardware(
+        (rawInputs.length > 0 && validInputs.length === 0) ||
+          (rawOutputs.length > 0 && rawOutputs.every((d) => !d.deviceId))
       );
-      setAudioOutputs(
-        devices
-          .filter((d) => d.kind === "audiooutput" && d.deviceId)
-          .map((d, i) => ({
-            deviceId: d.deviceId,
-            label: d.label || `Speaker ${i + 1}`,
-          }))
-      );
-    } catch {}
-  }, []);
+      setAudioInputs(validInputs);
+      setAudioOutputs(validOutputs);
+    } catch {
+      /* ignore enumeration errors */
+    }
+  }, [activeStream]);
 
   useEffect(() => {
-    refreshDevices();
-    navigator.mediaDevices.addEventListener("devicechange", refreshDevices);
-    return () => navigator.mediaDevices.removeEventListener("devicechange", refreshDevices);
+    void refreshDevices();
+  }, [refreshDevices, refreshKey]);
+
+  useEffect(() => {
+    const md = navigator.mediaDevices;
+    const onPermissionsUpdated = () => {
+      void refreshDevices();
+    };
+    window.addEventListener("kith_permissions_updated", onPermissionsUpdated);
+    if (md?.addEventListener) {
+      md.addEventListener("devicechange", refreshDevices);
+    }
+    return () => {
+      window.removeEventListener("kith_permissions_updated", onPermissionsUpdated);
+      if (md?.removeEventListener) {
+        md.removeEventListener("devicechange", refreshDevices);
+      }
+    };
+  }, [refreshDevices]);
+
+  const ensureDevicesLoaded = useCallback(async () => {
+    await refreshDevices();
+    const md = navigator.mediaDevices;
+    if (!md?.enumerateDevices) return;
+    const devices = await md.enumerateDevices().catch(() => []);
+    const hasRealInput = devices.some((d) => d.kind === "audioinput" && d.deviceId);
+    if (!hasRealInput) {
+      const granted = await probeAudioPermission();
+      if (granted) await refreshDevices();
+    }
   }, [refreshDevices]);
 
   // Close dropdowns on outside click
@@ -71,31 +154,35 @@ export default function InlineDevicePicker({
   const currentMicLabel =
     audioInputs.find((d) => d.deviceId === currentAudioInput)?.label ||
     audioInputs[0]?.label ||
-    "Default Mic";
+    (micPerm === "denied" ? "Mic Blocked" : "Default Mic");
 
   const currentSpeakerLabel =
     audioOutputs.find((d) => d.deviceId === currentAudioOutput)?.label ||
     audioOutputs[0]?.label ||
-    "Default Speaker";
+    "System Speaker";
 
-  // Truncate long names
   const truncate = (s: string, max: number) =>
     s.length > max ? s.slice(0, max) + "…" : s;
+
+  const isInsecure = typeof window !== "undefined" && !window.isSecureContext;
 
   return (
     <div className="inline-device-pickers">
       {/* Mic Picker */}
       <div className="device-picker-wrapper" ref={micRef}>
         <button
+          type="button"
           className="device-picker-pill"
           onClick={() => {
-            setShowMicDropdown(!showMicDropdown);
+            const next = !showMicDropdown;
+            if (next) void ensureDevicesLoaded();
+            setShowMicDropdown(next);
             setShowSpeakerDropdown(false);
           }}
           title={currentMicLabel}
         >
           <Mic size={14} />
-          <span>{truncate(currentMicLabel, 22)}</span>
+          <span>{truncate(currentMicLabel, 14)}</span>
           <ChevronDown size={12} />
         </button>
         {showMicDropdown && (
@@ -104,11 +191,14 @@ export default function InlineDevicePicker({
             {audioInputs.map((d) => (
               <button
                 key={d.deviceId}
+                type="button"
                 className={`device-dropdown-item ${
-                  d.deviceId === currentAudioInput ? "active" : ""
+                  d.deviceId === currentAudioInput || (!currentAudioInput && d === audioInputs[0])
+                    ? "active"
+                    : ""
                 }`}
                 onClick={() => {
-                  onAudioInputChange(d.deviceId);
+                  if (!d.isFallback) onAudioInputChange(d.deviceId);
                   setShowMicDropdown(false);
                 }}
               >
@@ -117,7 +207,29 @@ export default function InlineDevicePicker({
               </button>
             ))}
             {audioInputs.length === 0 && (
-              <div className="device-dropdown-empty">No microphones found</div>
+              <div className="device-dropdown-empty">
+                {isInsecure ? (
+                  "Open via localhost or HTTPS for mic access."
+                ) : micPerm === "denied" ? (
+                  "Mic permission is blocked in browser site settings."
+                ) : (
+                  <button
+                    type="button"
+                    className="device-perm-btn"
+                    onClick={async () => {
+                      await probeAudioPermission();
+                      await refreshDevices();
+                    }}
+                  >
+                    <ShieldAlert size={13} />
+                    <span>
+                      {hasUnlabeledHardware
+                        ? "Allow Mic Access to List Devices"
+                        : "Retry Mic Detection"}
+                    </span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -126,15 +238,18 @@ export default function InlineDevicePicker({
       {/* Speaker Picker */}
       <div className="device-picker-wrapper" ref={speakerRef}>
         <button
+          type="button"
           className="device-picker-pill"
           onClick={() => {
-            setShowSpeakerDropdown(!showSpeakerDropdown);
+            const next = !showSpeakerDropdown;
+            if (next) void ensureDevicesLoaded();
+            setShowSpeakerDropdown(next);
             setShowMicDropdown(false);
           }}
           title={currentSpeakerLabel}
         >
           <Volume2 size={14} />
-          <span>{truncate(currentSpeakerLabel, 22)}</span>
+          <span>{truncate(currentSpeakerLabel, 14)}</span>
           <ChevronDown size={12} />
         </button>
         {showSpeakerDropdown && (
@@ -143,11 +258,14 @@ export default function InlineDevicePicker({
             {audioOutputs.map((d) => (
               <button
                 key={d.deviceId}
+                type="button"
                 className={`device-dropdown-item ${
-                  d.deviceId === currentAudioOutput ? "active" : ""
+                  d.deviceId === currentAudioOutput || (!currentAudioOutput && d === audioOutputs[0])
+                    ? "active"
+                    : ""
                 }`}
                 onClick={() => {
-                  onAudioOutputChange(d.deviceId);
+                  if (!d.isFallback) onAudioOutputChange(d.deviceId);
                   setShowSpeakerDropdown(false);
                 }}
               >
@@ -156,7 +274,23 @@ export default function InlineDevicePicker({
               </button>
             ))}
             {audioOutputs.length === 0 && (
-              <div className="device-dropdown-empty">No speakers found</div>
+              <div className="device-dropdown-empty">
+                {isInsecure ? (
+                  "Open via localhost or HTTPS for speaker routing."
+                ) : (
+                  <button
+                    type="button"
+                    className="device-perm-btn"
+                    onClick={async () => {
+                      await probeAudioPermission();
+                      await refreshDevices();
+                    }}
+                  >
+                    <ShieldAlert size={13} />
+                    <span>Allow Audio Access to List Speakers</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}

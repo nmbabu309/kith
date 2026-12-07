@@ -1,14 +1,14 @@
-import { useEffect, useRef, useCallback, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useCallback, useState } from "react";
 import type { ActivityType, ScreenShareOptions } from "@/types";
 import { useRoomStore } from "@/stores/roomStore";
 import Sidebar from "@/components/Sidebar/Sidebar";
 import ParticipantGrid from "@/components/ParticipantGrid/ParticipantGrid";
-import ActivityBar from "@/components/ActivityBar/ActivityBar";
-import WatchActivity from "@/components/Activities/WatchActivity";
-import MusicActivity from "@/components/Activities/MusicActivity";
-import WhiteboardActivity from "@/components/Activities/WhiteboardActivity";
-import CodeActivity from "@/components/Activities/CodeActivity";
 import GlobalMusicPlayer from "@/components/Room/GlobalMusicPlayer";
+
+const WatchActivity = lazy(() => import("@/components/Activities/WatchActivity"));
+const MusicActivity = lazy(() => import("@/components/Activities/MusicActivity"));
+const WhiteboardActivity = lazy(() => import("@/components/Activities/WhiteboardActivity"));
+const CodeActivity = lazy(() => import("@/components/Activities/CodeActivity"));
 import FloatingScreenShare from "./FloatingScreenShare";
 import ScreenShareControls from "./ScreenShareControls";
 import {
@@ -16,14 +16,21 @@ import {
   MicOff,
   Video,
   VideoOff,
-  MonitorUp,
   Users,
   MessageSquare,
   Copy,
   Check,
   Paperclip,
   Download,
-  LogOut
+  LogOut,
+  X,
+  Smile,
+  Volume2,
+  Keyboard,
+  Radio,
+  Sparkles,
+  ArrowRight,
+  RotateCcw,
 } from "lucide-react";
 import InlineDevicePicker from "@/components/Room/InlineDevicePicker";
 import { SupabaseSignalingService } from "@/services/signaling/SupabaseSignalingService";
@@ -33,8 +40,10 @@ import {
   joinRoom as joinRoomSvc,
   leaveRoom as leaveRoomSvc,
   fetchRoom,
+  mapParticipant,
   touchPresence,
   cleanupStaleParticipants,
+  type CreateRoomResult,
 } from "@/services/roomService";
 import { WebRTCManager } from "@/services/webrtc/WebRTCManager";
 import {
@@ -43,16 +52,58 @@ import {
 } from "@/services/webrtc/screenShareConfig";
 import { ActivitySyncService } from "@/services/activities/ActivitySyncService";
 import { useMedia } from "@/hooks/useMedia";
+import {
+  SOUNDBOARD_ITEMS,
+  playSoundboard,
+  playUiCue,
+  type SoundboardId,
+} from "@/utils/audioFx";
 
 export interface TransferFile {
   id: string;
   name: string;
   size: number;
   received: number;
-  blob: Blob;
   senderId: string;
-  objectUrl?: string; // set when complete
+  objectUrl?: string;
 }
+
+interface FloatingReaction {
+  id: string;
+  emoji: string;
+  sender: string;
+  leftPct: number;
+}
+
+interface ConfettiPiece {
+  id: string;
+  leftPct: number;
+  color: string;
+  delayMs: number;
+  durationMs: number;
+  driftPx: number;
+}
+
+const QUICK_REACTIONS = ["🔥", "😂", "👏", "❤️", "🎉", "👀"];
+const THEMES = [
+  { id: "default", label: "Obsidian Indigo" },
+  { id: "emerald", label: "Cyber Emerald" },
+  { id: "amber", label: "Amber Studio" },
+  { id: "crimson", label: "Crimson Ops" },
+] as const;
+
+const KONAMI_SEQ = [
+  "ArrowUp",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowLeft",
+  "ArrowRight",
+  "b",
+  "a",
+];
 
 // ============================================
 // P2P file transfer helpers
@@ -61,12 +112,10 @@ export interface TransferFile {
 const FILE_ID_LEN = 8;
 const FILE_CHUNK_SIZE = 64 * 1024;
 
-/** Normalize a file id to exactly FILE_ID_LEN chars (used as binary header). */
 function normalizeFileId(id: string): string {
   return id.padEnd(FILE_ID_LEN, "0").slice(0, FILE_ID_LEN);
 }
 
-/** Prepend the file id to a chunk so concurrent transfers never interleave. */
 function frameChunk(fileId: string, chunk: ArrayBuffer): ArrayBuffer {
   const header = new TextEncoder().encode(fileId);
   const out = new Uint8Array(FILE_ID_LEN + chunk.byteLength);
@@ -82,48 +131,86 @@ function unframeChunk(buf: ArrayBuffer): { fileId: string; payload: ArrayBuffer 
   return { fileId, payload: bytes.slice(FILE_ID_LEN).buffer };
 }
 
+function formatTimeShort(ts: number): string {
+  const d = new Date(ts);
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function isEditableTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (el.isContentEditable) return true;
+  return Boolean(el.closest(".monaco-editor"));
+}
+
 // ============================================
 // Main Room Component
 // ============================================
 
 export default function Room() {
-  const {
-    room,
-    participant,
-    isInRoom,
-    currentActivity,
-    isMuted,
-    isVideoOn,
-    isScreenSharing,
-    chatMessages,
-    setRoom,
-    setActivity,
-    addChatMessage,
-    reset,
-  } = useRoomStore();
+  const room = useRoomStore((s) => s.room);
+  const participant = useRoomStore((s) => s.participant);
+  const isInRoom = useRoomStore((s) => s.isInRoom);
+  const currentActivity = useRoomStore((s) => s.currentActivity);
+  const isMuted = useRoomStore((s) => s.isMuted);
+  const isVideoOn = useRoomStore((s) => s.isVideoOn);
+  const isScreenSharing = useRoomStore((s) => s.isScreenSharing);
+  const chatMessages = useRoomStore((s) => s.chatMessages);
+  const setRoom = useRoomStore((s) => s.setRoom);
+  const setActivity = useRoomStore((s) => s.setActivity);
+  const addChatMessage = useRoomStore((s) => s.addChatMessage);
+  const clearChat = useRoomStore((s) => s.clearChat);
+  const reset = useRoomStore((s) => s.reset);
 
   const [showChat, setShowChat] = useState(false);
-  const [remoteStreams, setRemoteStreams] = useState<Map<string, MediaStream>>(
-    new Map()
-  );
-  // Screen shares live in their own map so they never clobber camera video
-  const [screenStreams, setScreenStreams] = useState<Map<string, MediaStream>>(
-    new Map()
-  );
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [remoteStreams, setRemoteStreams] = useState<Map<string, MediaStream>>(new Map());
+  const [screenStreams, setScreenStreams] = useState<Map<string, MediaStream>>(new Map());
   const [fileTransfers, setFileTransfers] = useState<Map<string, TransferFile>>(new Map());
   const [copiedId, setCopiedId] = useState(false);
   const [audioInputId, setAudioInputId] = useState<string>("");
   const [audioOutputId, setAudioOutputId] = useState<string>("");
-  const [videoInputId, setVideoInputId] = useState<string>("");
+  const [videoInputId] = useState<string>("");
+  const [localStreamVersion, setLocalStreamVersion] = useState(0);
   const [screenOptions, setScreenOptions] = useState<ScreenShareOptions>(() =>
     loadSavedScreenShareOptions()
   );
+  const [visitedActivities, setVisitedActivities] = useState<Set<ActivityType>>(
+    () => new Set([currentActivity])
+  );
+
+  // Interactive features & polish state
+  const [pttMode, setPttMode] = useState(false);
+  const [pttTalking, setPttTalking] = useState(false);
+  const [showReactionsMenu, setShowReactionsMenu] = useState(false);
+  const [showSoundboardMenu, setShowSoundboardMenu] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [reactions, setReactions] = useState<FloatingReaction[]>([]);
+  const [confetti, setConfetti] = useState<ConfettiPiece[]>([]);
+  const [typingPeers, setTypingPeers] = useState<Map<string, string>>(new Map());
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [themeIndex, setThemeIndex] = useState(0);
 
   const signalingRef = useRef<SupabaseSignalingService | null>(null);
   const webrtcRef = useRef<WebRTCManager | null>(null);
   const activitySyncRef = useRef<ActivitySyncService | null>(null);
-  // Peers whose "main" stream already carries camera video
   const mainVideoPeersRef = useRef<Set<string>>(new Set());
+  const fileChunksRef = useRef<
+    Map<string, { chunks: ArrayBuffer[]; received: number; lastUiAt: number }>
+  >(new Map());
+  const chatInputRef = useRef<HTMLInputElement>(null);
+  const chatEndRef = useRef<HTMLDivElement>(null);
+  const showChatRef = useRef(showChat);
+  showChatRef.current = showChat;
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingSentAtRef = useRef(0);
+  const typingTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const logoClicksRef = useRef({ count: 0, lastAt: 0 });
+  const konamiIdxRef = useRef(0);
+  const reactionsWrapRef = useRef<HTMLDivElement>(null);
+  const soundboardWrapRef = useRef<HTMLDivElement>(null);
 
   const {
     localStreamRef,
@@ -135,6 +222,92 @@ export default function Room() {
     updateScreenShareQuality,
     cleanup: cleanupMedia,
   } = useMedia();
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  const spawnReaction = useCallback((emoji: string, sender: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const leftPct = 14 + Math.random() * 72;
+    setReactions((prev) => [...prev.slice(-14), { id, emoji, sender, leftPct }]);
+    setTimeout(() => {
+      setReactions((prev) => prev.filter((r) => r.id !== id));
+    }, 2300);
+  }, []);
+
+  const triggerConfetti = useCallback((withFanfare = true) => {
+    if (withFanfare) playSoundboard("fanfare");
+    const colors = ["#5b6cff", "#22c55e", "#f59e0b", "#ec4899", "#06b6d4", "#f43f5e"];
+    const pieces: ConfettiPiece[] = Array.from({ length: 38 }).map((_, i) => ({
+      id: `${Date.now()}-${i}`,
+      leftPct: Math.random() * 100,
+      color: colors[i % colors.length],
+      delayMs: Math.random() * 350,
+      durationMs: 1600 + Math.random() * 900,
+      driftPx: (Math.random() - 0.5) * 140,
+    }));
+    setConfetti(pieces);
+    setTimeout(() => setConfetti([]), 2800);
+  }, []);
+
+  // Persist active room for instant refresh recovery
+  useEffect(() => {
+    if (isInRoom && room?.id && participant?.displayName) {
+      try {
+        sessionStorage.setItem(
+          "kith-session-room",
+          JSON.stringify({ roomId: room.id, displayName: participant.displayName })
+        );
+        localStorage.setItem(
+          "kith-last-room",
+          JSON.stringify({ roomId: room.id, roomName: room.name })
+        );
+      } catch {
+        /* ignore storage errors */
+      }
+    }
+  }, [isInRoom, room?.id, room?.name, participant?.displayName]);
+
+  useEffect(() => {
+    setVisitedActivities((prev) => {
+      if (prev.has(currentActivity)) return prev;
+      const next = new Set(prev);
+      next.add(currentActivity);
+      return next;
+    });
+  }, [currentActivity]);
+
+  useEffect(() => {
+    if (!isInRoom) {
+      setVisitedActivities(new Set(["none"]));
+      setUnreadCount(0);
+    }
+  }, [isInRoom]);
+
+  // Clear unread count when chat opens & auto-scroll on new messages
+  useEffect(() => {
+    if (showChat) {
+      setUnreadCount(0);
+      chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [showChat, chatMessages.length]);
+
+  // Close popovers on outside click
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (reactionsWrapRef.current && !reactionsWrapRef.current.contains(e.target as Node)) {
+        setShowReactionsMenu(false);
+      }
+      if (soundboardWrapRef.current && !soundboardWrapRef.current.contains(e.target as Node)) {
+        setShowSoundboardMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, []);
 
   // ---- Supabase: listen for participant changes ----
   useEffect(() => {
@@ -152,21 +325,42 @@ export default function Room() {
           table: "participants",
           filter: `room_id=eq.${roomId}`,
         },
-        async () => {
+        async (payload: any) => {
+          const store = useRoomStore.getState();
+          if (payload.eventType === "DELETE" && payload.old?.id) {
+            store.removeParticipant(payload.old.id);
+            return;
+          }
+          if (
+            (payload.eventType === "INSERT" || payload.eventType === "UPDATE") &&
+            payload.new?.id &&
+            store.room
+          ) {
+            const mapped = mapParticipant(payload.new);
+            store.upsertParticipant(mapped);
+            const myId = store.participant?.id;
+            if (mapped.id !== myId && payload.eventType === "INSERT") {
+              playUiCue("join");
+              webrtcRef.current?.addExistingPeers([mapped.id]);
+            }
+            return;
+          }
+
           const updated = await fetchRoom(roomId);
           if (updated) {
-            const store = useRoomStore.getState();
             if (store.participant) {
-              store.setRoom(updated, store.participant);
+              const freshSelf =
+                updated.participants.find((p) => p.id === store.participant!.id) ??
+                store.participant;
+              store.setRoom(updated, freshSelf);
             }
-
-            // Connect to any new peers
             if (webrtcRef.current && updated.participants) {
               const myId = store.participant?.id;
-              for (const p of updated.participants) {
-                if (p.id !== myId) {
-                  webrtcRef.current.addExistingPeers([p.id]);
-                }
+              const peerIds = updated.participants
+                .filter((p) => p.id !== myId)
+                .map((p) => p.id);
+              if (peerIds.length > 0) {
+                webrtcRef.current.addExistingPeers(peerIds);
               }
             }
           }
@@ -192,10 +386,70 @@ export default function Room() {
     const manager = new WebRTCManager(signaling);
     webrtcRef.current = manager;
 
+    const handleIncomingRoomEvent = (peerId: string, msg: any) => {
+      if (msg.type === "chat_message") {
+        const before = useRoomStore.getState().chatMessages.length;
+        useRoomStore.getState().addChatMessage({
+          id: msg.id,
+          fromId: msg.fromId || peerId,
+          fromName: msg.fromName || "Someone",
+          text: msg.text,
+          timestamp: msg.timestamp || Date.now(),
+        });
+        const after = useRoomStore.getState().chatMessages.length;
+        if (after > before && msg.fromId !== participant.id) {
+          playUiCue("message");
+          if (!showChatRef.current) {
+            setUnreadCount((c) => c + 1);
+          }
+          // Clear typing state for sender
+          setTypingPeers((prev) => {
+            if (!prev.has(peerId)) return prev;
+            const next = new Map(prev);
+            next.delete(peerId);
+            return next;
+          });
+        }
+      } else if (msg.type === "update_participant") {
+        const targetPeerId = msg.senderId || peerId;
+        const fields: Partial<{ isMuted: boolean; isVideoOn: boolean; isScreenSharing: boolean }> = {};
+        if (typeof msg.isMuted === "boolean") fields.isMuted = msg.isMuted;
+        if (typeof msg.isVideoOn === "boolean") fields.isVideoOn = msg.isVideoOn;
+        if (typeof msg.isScreenSharing === "boolean") fields.isScreenSharing = msg.isScreenSharing;
+        useRoomStore.getState().updateParticipantFields(targetPeerId, fields);
+      } else if (msg.type === "reaction" && msg.emoji) {
+        spawnReaction(msg.emoji, msg.fromName || "Someone");
+      } else if (msg.type === "soundboard" && msg.soundId) {
+        playSoundboard(msg.soundId as SoundboardId);
+        showToast(`${msg.fromName || "Someone"} played ${msg.label || msg.soundId}`);
+      } else if (msg.type === "confetti") {
+        triggerConfetti(true);
+        showToast(`${msg.fromName || "Someone"} started a celebration! 🎉`);
+      } else if (msg.type === "typing") {
+        const id = msg.fromId || peerId;
+        const name = msg.fromName || "Someone";
+        setTypingPeers((prev) => {
+          const next = new Map(prev);
+          next.set(id, name);
+          return next;
+        });
+        const existingTimer = typingTimeoutsRef.current.get(id);
+        if (existingTimer) clearTimeout(existingTimer);
+        typingTimeoutsRef.current.set(
+          id,
+          setTimeout(() => {
+            setTypingPeers((prev) => {
+              const next = new Map(prev);
+              next.delete(id);
+              return next;
+            });
+          }, 2200)
+        );
+      }
+    };
+
     manager.setCallbacks({
       onRemoteStream: (peerId, stream, kind) => {
-        // Correction for the rare "screen arrived first" case: a mic-less
-        // peer who shares their screen before ever sending camera video.
         if (
           kind === "main" &&
           !stream.getAudioTracks().length &&
@@ -232,6 +486,7 @@ export default function Room() {
           try {
             const msg = JSON.parse(data);
             if (msg.type === "file_start") {
+              fileChunksRef.current.set(msg.id, { chunks: [], received: 0, lastUiAt: 0 });
               setFileTransfers((prev) => {
                 const next = new Map(prev);
                 next.set(msg.id, {
@@ -239,23 +494,25 @@ export default function Room() {
                   name: msg.name,
                   size: msg.size,
                   received: 0,
-                  blob: new Blob(),
                   senderId: peerId,
                 });
                 return next;
               });
             } else if (msg.type === "file_done") {
+              const acc = fileChunksRef.current.get(msg.id);
+              const assembled = acc ? new Blob(acc.chunks) : new Blob();
+              fileChunksRef.current.delete(msg.id);
               setFileTransfers((prev) => {
                 const tf = prev.get(msg.id);
                 if (tf) {
-                  const url = URL.createObjectURL(tf.blob);
+                  const url = URL.createObjectURL(assembled);
                   const next = new Map(prev);
-                  next.set(msg.id, { ...tf, objectUrl: url });
+                  next.set(msg.id, { ...tf, received: tf.size, objectUrl: url });
 
-                  // Auto-add chat message
                   const store = useRoomStore.getState();
-                  const sender = store.room?.participants.find(p => p.id === peerId);
+                  const sender = store.room?.participants.find((p) => p.id === peerId);
                   store.addChatMessage({
+                    id: `file-${msg.id}`,
                     fromId: peerId,
                     fromName: sender?.displayName || "Someone",
                     text: `Shared a file: ${tf.name}`,
@@ -264,6 +521,8 @@ export default function Room() {
                     fileName: tf.name,
                     fileSize: tf.size,
                   });
+                  playUiCue("message");
+                  if (!showChatRef.current) setUnreadCount((c) => c + 1);
                   return next;
                 }
                 return prev;
@@ -278,6 +537,8 @@ export default function Room() {
               window.dispatchEvent(new CustomEvent("receive_code", { detail: { update: msg.update } }));
             } else if (msg.type === "code_request_sync") {
               window.dispatchEvent(new CustomEvent("request_code_sync", { detail: { fromId: peerId } }));
+            } else {
+              handleIncomingRoomEvent(peerId, msg);
             }
           } catch (e) {
             console.error("Failed to parse data message", e);
@@ -285,129 +546,125 @@ export default function Room() {
         } else if (data instanceof ArrayBuffer) {
           const framed = unframeChunk(data);
           if (!framed) return;
-          setFileTransfers((prev) => {
-            const tf = prev.get(framed.fileId);
-            // Unknown id or already-finished transfer: ignore the chunk
-            if (!tf || tf.objectUrl) return prev;
-            const next = new Map(prev);
-            const updated: TransferFile = {
-              ...tf,
-              blob: new Blob([tf.blob, framed.payload]),
-              received: tf.received + framed.payload.byteLength,
-            };
-            next.set(framed.fileId, updated);
-            return next;
-          });
+          const acc = fileChunksRef.current.get(framed.fileId);
+          if (!acc) return;
+          acc.chunks.push(framed.payload);
+          acc.received += framed.payload.byteLength;
+          const now = Date.now();
+          if (now - acc.lastUiAt >= 100) {
+            acc.lastUiAt = now;
+            const totalReceived = acc.received;
+            setFileTransfers((prev) => {
+              const tf = prev.get(framed.fileId);
+              if (!tf || tf.objectUrl) return prev;
+              const next = new Map(prev);
+              next.set(framed.fileId, { ...tf, received: totalReceived });
+              return next;
+            });
+          }
         }
-      }
+      },
     });
 
     manager.setupSignalingHandlers();
 
-    // Handle incoming chat messages and presence
     signaling.onMessage((msg: any) => {
-      if (msg.type === "chat_message") {
-        addChatMessage({
-          fromId: msg.fromId,
-          fromName: msg.fromName,
-          text: msg.text,
-          timestamp: msg.timestamp,
-        });
-      } else if (msg.type === "participant_left") {
+      if (msg.type === "participant_left") {
+        playUiCue("leave");
         useRoomStore.getState().removeParticipant(msg.participantId);
+      } else {
+        handleIncomingRoomEvent(msg.senderId || msg.fromId || "", msg);
       }
     });
 
     const handleBroadcastTldraw = (e: any) => {
-      if (webrtcRef.current) {
-        webrtcRef.current.broadcastData(JSON.stringify({
-          type: "tldraw_sync",
-          changes: e.detail.changes
-        }));
-      }
+      webrtcRef.current?.broadcastData(
+        JSON.stringify({ type: "tldraw_sync", changes: e.detail.changes })
+      );
     };
     window.addEventListener("broadcast_tldraw", handleBroadcastTldraw);
 
     const handleBroadcastTldrawRequestSync = () => {
-      if (webrtcRef.current) {
-        webrtcRef.current.broadcastData(JSON.stringify({
-          type: "tldraw_request_sync"
-        }));
-      }
+      webrtcRef.current?.broadcastData(JSON.stringify({ type: "tldraw_request_sync" }));
     };
     window.addEventListener("broadcast_tldraw_request_sync", handleBroadcastTldrawRequestSync);
 
     const handleBroadcastTldrawFullSync = (e: any) => {
-      if (webrtcRef.current) {
-        webrtcRef.current.broadcastData(JSON.stringify({
-          type: "tldraw_full_sync",
-          snapshot: e.detail.snapshot
-        }));
-      }
+      webrtcRef.current?.broadcastData(
+        JSON.stringify({ type: "tldraw_full_sync", snapshot: e.detail.snapshot })
+      );
     };
     window.addEventListener("broadcast_tldraw_full_sync", handleBroadcastTldrawFullSync);
 
     const handleBroadcastCode = (e: any) => {
-      if (webrtcRef.current) {
-        webrtcRef.current.broadcastData(JSON.stringify({
-          type: "code_sync",
-          update: e.detail.update
-        }));
-      }
+      webrtcRef.current?.broadcastData(
+        JSON.stringify({ type: "code_sync", update: e.detail.update })
+      );
     };
     window.addEventListener("broadcast_code", handleBroadcastCode);
 
     const handleBroadcastCodeRequest = () => {
-      if (webrtcRef.current) {
-        webrtcRef.current.broadcastData(JSON.stringify({
-          type: "code_request_sync"
-        }));
-      }
+      webrtcRef.current?.broadcastData(JSON.stringify({ type: "code_request_sync" }));
     };
     window.addEventListener("broadcast_request_code_sync", handleBroadcastCodeRequest);
 
-    // Get mic stream FIRST so it's ready when peer connections form
-    const initAndJoin = async () => {
-      const stream = await initAudio();
-      if (stream) {
+    const otherIds = room.participants
+      .filter((p) => p.id !== participant.id)
+      .map((p) => p.id);
+
+    const joinPromise = manager
+      .joinRoom(room.id, participant.id, participant.displayName)
+      .then(() => {
+        if (otherIds.length > 0 && webrtcRef.current === manager) {
+          manager.addExistingPeers(otherIds);
+        }
+      })
+      .catch((err) => {
+        console.error("[Room] Failed to join signaling channel:", err);
+      });
+
+    const audioPromise = initAudio().then((stream) => {
+      if (stream && webrtcRef.current === manager) {
         manager.setLocalStream(stream);
+        setLocalStreamVersion((v) => v + 1);
       }
+    });
 
-      // Now join — when other peers respond, our audio track is already set
-      await manager.joinRoom(room.id, participant.id, participant.displayName);
-    };
-
-    initAndJoin();
+    void Promise.all([joinPromise, audioPromise]);
 
     return () => {
       window.removeEventListener("broadcast_tldraw", handleBroadcastTldraw);
       window.removeEventListener("broadcast_tldraw_request_sync", handleBroadcastTldrawRequestSync);
       window.removeEventListener("broadcast_tldraw_full_sync", handleBroadcastTldrawFullSync);
       window.removeEventListener("broadcast_code", handleBroadcastCode);
+      window.removeEventListener("broadcast_request_code_sync", handleBroadcastCodeRequest);
+      typingTimeoutsRef.current.forEach((t) => clearTimeout(t));
+      typingTimeoutsRef.current.clear();
       activitySync.destroy();
       activitySyncRef.current = null;
       manager.disconnect();
       webrtcRef.current = null;
       signalingRef.current = null;
       mainVideoPeersRef.current.clear();
+      fileChunksRef.current.clear();
       setRemoteStreams(new Map());
       setScreenStreams(new Map());
     };
   }, [isInRoom, participant?.id]);
 
-  // ---- Clean up participant row on tab close / HMR reload ----
+  // ---- Clean up participant row on tab close ----
   useEffect(() => {
     if (!isInRoom || !participant) return;
 
     const participantId = participant.id;
     let cachedAccessToken: string | null = null;
-    getAccessToken().then((t) => {
-      cachedAccessToken = t;
-    }).catch(() => {});
+    getAccessToken()
+      .then((t) => {
+        cachedAccessToken = t;
+      })
+      .catch(() => {});
 
     const handleBeforeUnload = () => {
-      // Use sendBeacon-style keepalive fetch for reliable cleanup on tab close.
-      // Credentials may live in .env OR in localStorage (setup screen) — check both.
       const supabaseUrl =
         import.meta.env.VITE_SUPABASE_URL || localStorage.getItem("kith-supabase-url");
       const supabaseKey =
@@ -415,12 +672,11 @@ export default function Room() {
       const bearer = cachedAccessToken || supabaseKey;
       if (supabaseUrl && supabaseKey && bearer && participantId) {
         const url = `${supabaseUrl}/rest/v1/participants?id=eq.${participantId}`;
-        // sendBeacon doesn't support DELETE, so we use fetch with keepalive
         fetch(url, {
           method: "DELETE",
           headers: {
-            "apikey": supabaseKey,
-            "Authorization": `Bearer ${bearer}`,
+            apikey: supabaseKey,
+            Authorization: `Bearer ${bearer}`,
             "Content-Type": "application/json",
           },
           keepalive: true,
@@ -429,18 +685,12 @@ export default function Room() {
     };
 
     window.addEventListener("beforeunload", handleBeforeUnload);
-
     return () => {
       window.removeEventListener("beforeunload", handleBeforeUnload);
-      // Also clean up on HMR unmount / component unmount
-      leaveRoomSvc(participantId).catch(() => {});
     };
   }, [isInRoom, participant?.id]);
 
   // ---- Presence heartbeat + ghost sweep ----
-  // Every client refreshes its row once a minute. If any peer row hasn't
-  // refreshed in >3 minutes (crash, sleep, lost tab), ask the server RPC to
-  // sweep stale rows for this room so the participant list self-heals.
   useEffect(() => {
     if (!isInRoom || !participant || !room?.id) return;
     const myId = participant.id;
@@ -483,59 +733,125 @@ export default function Room() {
     }
   }, [isScreenSharing]);
 
-  // ---- Deep link join ----
+  const [deepLinkState, setDeepLinkState] = useState<{ roomId: string; error: string } | null>(null);
+
+  // ---- Deep link or sessionStorage refresh recovery ----
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const roomId = params.get("room");
-    if (!roomId) return;
 
-    (async () => {
-      const savedName =
-        localStorage.getItem("kith-display-name") || "Anonymous";
-      try {
-        const result = await joinRoomSvc(roomId, savedName);
-        setRoom(result.room, result.participant);
-        window.history.replaceState({}, "", window.location.pathname);
-      } catch (err: any) {
-        console.error("[Room] Deep link join failed:", err);
-      }
-    })();
+    if (roomId) {
+      (async () => {
+        const savedName = localStorage.getItem("kith-display-name") || "Guest";
+        try {
+          const result = await joinRoomSvc(roomId, savedName);
+          setRoom(result.room, result.participant);
+          window.history.replaceState({}, "", window.location.pathname);
+        } catch (err: any) {
+          console.error("[Room] Deep link join failed:", err);
+          setDeepLinkState({
+            roomId,
+            error: err?.message ?? "Failed to join room from invite link",
+          });
+        }
+      })();
+      return;
+    }
+
+    try {
+      const raw = sessionStorage.getItem("kith-session-room");
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { roomId?: string; displayName?: string };
+      if (!parsed.roomId || !parsed.displayName) return;
+      joinRoomSvc(parsed.roomId, parsed.displayName)
+        .then((res) => setRoom(res.room, res.participant))
+        .catch(() => sessionStorage.removeItem("kith-session-room"));
+    } catch {
+      sessionStorage.removeItem("kith-session-room");
+    }
   }, []);
 
   // ---- Controls ----
 
+  const broadcastRoomEvent = useCallback((payload: Record<string, unknown>) => {
+    webrtcRef.current?.broadcastData(JSON.stringify(payload));
+    signalingRef.current?.send(payload);
+  }, []);
+
+  const broadcastStatus = useCallback(
+    (fields: { isMuted?: boolean; isVideoOn?: boolean; isScreenSharing?: boolean }) => {
+      broadcastRoomEvent({ type: "update_participant", ...fields });
+    },
+    [broadcastRoomEvent]
+  );
+
+  const setMuteExplicit = useCallback(
+    async (targetMuted: boolean) => {
+      if (useRoomStore.getState().isMuted === targetMuted) return;
+      const stream = await toggleMute(audioInputId);
+      const nextMuted = useRoomStore.getState().isMuted;
+      if (stream && webrtcRef.current) {
+        webrtcRef.current.setLocalStream(stream);
+      }
+      setLocalStreamVersion((v) => v + 1);
+      if (participant) {
+        useRoomStore.getState().updateParticipantFields(participant.id, { isMuted: nextMuted });
+      }
+      broadcastStatus({ isMuted: nextMuted });
+    },
+    [toggleMute, audioInputId, participant, broadcastStatus]
+  );
+
   const handleToggleMute = useCallback(async () => {
     const stream = await toggleMute(audioInputId);
+    const nextMuted = useRoomStore.getState().isMuted;
+    playUiCue(nextMuted ? "mute" : "unmute");
     if (stream && webrtcRef.current) {
       webrtcRef.current.setLocalStream(stream);
     }
-    signalingRef.current?.send({
-      type: "update_participant",
-      isMuted: !isMuted,
-    });
-  }, [toggleMute, isMuted, audioInputId]);
+    setLocalStreamVersion((v) => v + 1);
+    if (participant) {
+      useRoomStore.getState().updateParticipantFields(participant.id, { isMuted: nextMuted });
+    }
+    broadcastStatus({ isMuted: nextMuted });
+  }, [toggleMute, audioInputId, participant, broadcastStatus]);
+
+  const handleTogglePttMode = useCallback(async () => {
+    const next = !pttMode;
+    setPttMode(next);
+    setPttTalking(false);
+    if (next) {
+      await setMuteExplicit(true);
+      showToast("Push-to-Talk ON — Hold Space to speak");
+    } else {
+      showToast("Push-to-Talk OFF");
+    }
+  }, [pttMode, setMuteExplicit, showToast]);
 
   const handleToggleVideo = useCallback(async () => {
     const stream = await toggleVideo(videoInputId);
-    if (stream && webrtcRef.current) {
-      webrtcRef.current.setLocalStream(stream);
+    const nextVideoOn = useRoomStore.getState().isVideoOn;
+    if (webrtcRef.current) {
+      webrtcRef.current.setLocalStream(stream ?? null);
     }
-    signalingRef.current?.send({
-      type: "update_participant",
-      isVideoOn: !isVideoOn,
-    });
-  }, [toggleVideo, isVideoOn, videoInputId]);
+    setLocalStreamVersion((v) => v + 1);
+    if (participant) {
+      useRoomStore.getState().updateParticipantFields(participant.id, { isVideoOn: nextVideoOn });
+    }
+    broadcastStatus({ isVideoOn: nextVideoOn });
+  }, [toggleVideo, videoInputId, participant, broadcastStatus]);
 
   const handleToggleScreenShare = useCallback(async () => {
     const stream = await toggleScreenShare(screenOptions);
+    const nextSharing = useRoomStore.getState().isScreenSharing;
     if (webrtcRef.current) {
       webrtcRef.current.setScreenStream(stream, screenOptions);
     }
-    signalingRef.current?.send({
-      type: "update_participant",
-      isScreenSharing: !isScreenSharing,
-    });
-  }, [toggleScreenShare, isScreenSharing, screenOptions]);
+    if (participant) {
+      useRoomStore.getState().updateParticipantFields(participant.id, { isScreenSharing: nextSharing });
+    }
+    broadcastStatus({ isScreenSharing: nextSharing });
+  }, [toggleScreenShare, screenOptions, participant, broadcastStatus]);
 
   const handleScreenOptionsChange = useCallback(
     async (next: ScreenShareOptions) => {
@@ -549,25 +865,239 @@ export default function Room() {
     [isScreenSharing, updateScreenShareQuality]
   );
 
-  const handleSendChat = () => {
-    const input = document.getElementById("chat-input") as HTMLInputElement;
-    if (input && input.value.trim() && signalingRef.current) {
-      const text = input.value.trim();
-      signalingRef.current.send({
-        type: "chat_message",
-        fromId: participant?.id,
-        fromName: participant?.displayName,
-        text,
-        timestamp: Date.now(),
-      });
-      addChatMessage({
-        fromId: participant?.id || "",
-        fromName: participant?.displayName || "",
-        text,
-        timestamp: Date.now(),
-      });
-      input.value = "";
+  // ---- Global Keyboard Shortcuts + PTT + Konami Easter Egg ----
+  useEffect(() => {
+    if (!isInRoom) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      // Konami code tracker (works anywhere outside inputs)
+      if (!isEditableTarget(e.target)) {
+        const expected = KONAMI_SEQ[konamiIdxRef.current];
+        if (e.key === expected || e.key.toLowerCase() === expected) {
+          konamiIdxRef.current += 1;
+          if (konamiIdxRef.current === KONAMI_SEQ.length) {
+            konamiIdxRef.current = 0;
+            triggerConfetti(true);
+            showToast("Party Mode unlocked! ✨");
+            broadcastRoomEvent({
+              type: "confetti",
+              fromName: participant?.displayName || "Someone",
+            });
+          }
+        } else {
+          konamiIdxRef.current = 0;
+        }
+      }
+
+      if (isEditableTarget(e.target)) return;
+
+      if (pttMode && e.code === "Space" && !e.repeat) {
+        e.preventDefault();
+        setPttTalking(true);
+        void setMuteExplicit(false);
+        return;
+      }
+
+      if (e.altKey) {
+        const map: Record<string, ActivityType> = {
+          "1": "none",
+          "2": "watch",
+          "3": "music",
+          "4": "whiteboard",
+          "5": "code",
+        };
+        if (map[e.key]) {
+          e.preventDefault();
+          setActivity(map[e.key]);
+        }
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey) return;
+
+      const k = e.key.toLowerCase();
+      if (k === "m" && !pttMode) {
+        e.preventDefault();
+        void handleToggleMute();
+      } else if (k === "v") {
+        e.preventDefault();
+        void handleToggleVideo();
+      } else if (k === "c") {
+        e.preventDefault();
+        setShowChat((s) => !s);
+      } else if (e.key === "?") {
+        e.preventDefault();
+        setShowShortcuts((s) => !s);
+      } else if (e.key === "Escape") {
+        setShowShortcuts(false);
+        setShowReactionsMenu(false);
+        setShowSoundboardMenu(false);
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (pttMode && e.code === "Space") {
+        e.preventDefault();
+        setPttTalking(false);
+        void setMuteExplicit(true);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [
+    isInRoom,
+    pttMode,
+    participant?.displayName,
+    setMuteExplicit,
+    handleToggleMute,
+    handleToggleVideo,
+    setActivity,
+    triggerConfetti,
+    showToast,
+    broadcastRoomEvent,
+  ]);
+
+  const sendReaction = (emoji: string) => {
+    spawnReaction(emoji, participant?.displayName || "You");
+    broadcastRoomEvent({
+      type: "reaction",
+      emoji,
+      fromName: participant?.displayName || "Someone",
+    });
+    setShowReactionsMenu(false);
+  };
+
+  const triggerSound = (id: SoundboardId, label: string) => {
+    playSoundboard(id);
+    broadcastRoomEvent({
+      type: "soundboard",
+      soundId: id,
+      label,
+      fromName: participant?.displayName || "Someone",
+    });
+    setShowSoundboardMenu(false);
+  };
+
+  const handleLogoClick = () => {
+    const now = Date.now();
+    const state = logoClicksRef.current;
+    if (now - state.lastAt > 2000) {
+      state.count = 1;
+    } else {
+      state.count += 1;
     }
+    state.lastAt = now;
+    if (state.count >= 7) {
+      state.count = 0;
+      const nextIdx = (themeIndex + 1) % THEMES.length;
+      setThemeIndex(nextIdx);
+      playSoundboard("chime");
+      showToast(`Theme switched to ${THEMES[nextIdx].label}`);
+    }
+  };
+
+  const handleSendChat = () => {
+    const input = chatInputRef.current;
+    if (!input || !input.value.trim()) return;
+    const raw = input.value.trim();
+    input.value = "";
+
+    // Slash commands & easter eggs
+    if (raw.startsWith("/")) {
+      const [cmd, ...rest] = raw.slice(1).split(/\s+/);
+      const lower = cmd.toLowerCase();
+      const name = participant?.displayName || "Someone";
+
+      if (lower === "clear") {
+        clearChat();
+        return;
+      }
+      if (lower === "help") {
+        addChatMessage({
+          id: `sys-${Date.now()}`,
+          fromId: "system",
+          fromName: "Kith",
+          text: "Commands: /shrug, /tableflip, /unflip, /lenny, /roll [N], /coin, /confetti, /clear",
+          timestamp: Date.now(),
+        });
+        return;
+      }
+
+      let resolvedText: string | null = null;
+      if (lower === "shrug") {
+        resolvedText = rest.length ? `${rest.join(" ")} ¯\\_(ツ)_/¯` : "¯\\_(ツ)_/¯";
+      } else if (lower === "tableflip") {
+        resolvedText = "(╯°□°）╯︵ ┻━┻";
+      } else if (lower === "unflip") {
+        resolvedText = "┬─┬ノ( º _ ºノ)";
+      } else if (lower === "lenny") {
+        resolvedText = "( ͡° ͜ʖ ͡°)";
+      } else if (lower === "coin") {
+        const side = Math.random() < 0.5 ? "Heads" : "Tails";
+        resolvedText = `🪙 ${name} flipped a coin: ${side}`;
+      } else if (lower === "roll") {
+        const max = Math.max(2, Math.min(10000, parseInt(rest[0] || "100", 10) || 100));
+        const val = Math.floor(Math.random() * max) + 1;
+        resolvedText = `🎲 ${name} rolled ${val} (1–${max})`;
+      } else if (lower === "confetti" || lower === "gg") {
+        triggerConfetti(true);
+        broadcastRoomEvent({ type: "confetti", fromName: name });
+        resolvedText = lower === "gg" ? "GG! 🎉" : `🎉 ${name} threw confetti!`;
+      }
+
+      if (resolvedText) {
+        const timestamp = Date.now();
+        const id = `cmd-${timestamp}-${Math.random().toString(36).slice(2, 7)}`;
+        const payload = {
+          type: "chat_message",
+          id,
+          fromId: participant?.id || "",
+          fromName: name,
+          text: resolvedText,
+          timestamp,
+        };
+        addChatMessage(payload);
+        broadcastRoomEvent(payload);
+        return;
+      }
+    }
+
+    const timestamp = Date.now();
+    const id =
+      crypto.randomUUID?.() ||
+      `${participant?.id || "me"}-${timestamp}-${Math.random().toString(36).slice(2, 7)}`;
+    const msgPayload = {
+      type: "chat_message",
+      id,
+      fromId: participant?.id || "",
+      fromName: participant?.displayName || "",
+      text: raw,
+      timestamp,
+    };
+    addChatMessage({
+      id,
+      fromId: msgPayload.fromId,
+      fromName: msgPayload.fromName,
+      text: raw,
+      timestamp,
+    });
+    broadcastRoomEvent(msgPayload);
+  };
+
+  const handleChatTyping = () => {
+    const now = Date.now();
+    if (now - lastTypingSentAtRef.current < 1200) return;
+    lastTypingSentAtRef.current = now;
+    broadcastRoomEvent({
+      type: "typing",
+      fromId: participant?.id || "",
+      fromName: participant?.displayName || "Someone",
+    });
   };
 
   const sendFileOverWebRTC = async (file: File) => {
@@ -576,17 +1106,18 @@ export default function Room() {
 
     const fileId = normalizeFileId(Math.random().toString(36).substring(2, 9));
 
-    // 1. Announce the transfer
-    manager.broadcastData(JSON.stringify({
-      type: "file_start",
-      id: fileId,
-      name: file.name,
-      size: file.size,
-    }));
+    manager.broadcastData(
+      JSON.stringify({
+        type: "file_start",
+        id: fileId,
+        name: file.name,
+        size: file.size,
+      })
+    );
 
-    // Local echo in chat
     const url = URL.createObjectURL(file);
     addChatMessage({
+      id: `local-file-${fileId}`,
       fromId: participant.id,
       fromName: participant.displayName,
       text: `Shared a file: ${file.name}`,
@@ -595,9 +1126,8 @@ export default function Room() {
       fileName: file.name,
       fileSize: file.size,
     });
+    setShowChat(true);
 
-    // 2. Stream chunks, pausing when data channels are saturated so we
-    //    never blow past the browser's internal send buffer.
     let offset = 0;
     try {
       while (offset < file.size) {
@@ -627,11 +1157,8 @@ export default function Room() {
   const handleFileSend = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    // Reset input
     e.target.value = "";
     sendFileOverWebRTC(file);
-
   };
 
   const formatBytes = (bytes: number) => {
@@ -641,6 +1168,11 @@ export default function Room() {
   };
 
   const handleLeave = useCallback(async () => {
+    try {
+      sessionStorage.removeItem("kith-session-room");
+    } catch {
+      /* ignore */
+    }
     if (participant) {
       await leaveRoomSvc(participant.id);
     }
@@ -655,9 +1187,10 @@ export default function Room() {
     if (room?.id) {
       navigator.clipboard.writeText(room.id);
       setCopiedId(true);
-      setTimeout(() => setCopiedId(false), 2000);
+      showToast("Room ID copied");
+      setTimeout(() => setCopiedId(false), 1800);
     }
-  }, [room?.id]);
+  }, [room?.id, showToast]);
 
   const handleActivityChange = useCallback(
     (activity: ActivityType) => {
@@ -666,36 +1199,41 @@ export default function Room() {
     [setActivity]
   );
 
+  const handleStartMusicStream = useCallback((stream: MediaStream) => {
+    webrtcRef.current?.setAuxAudioStream(stream);
+  }, []);
+
+  const handleStopMusicStream = useCallback(() => {
+    webrtcRef.current?.setAuxAudioStream(null);
+  }, []);
+
   const [audioBlocked, setAudioBlocked] = useState(false);
 
-  // ---- Handle Audio Blocked ----
   useEffect(() => {
-    const handleAudioBlocked = () => {
-      setAudioBlocked(true);
-    };
+    const handleAudioBlocked = () => setAudioBlocked(true);
     window.addEventListener("audio_blocked", handleAudioBlocked);
-    return () => {
-      window.removeEventListener("audio_blocked", handleAudioBlocked);
-    };
+    return () => window.removeEventListener("audio_blocked", handleAudioBlocked);
   }, []);
 
   const handleEnableAudio = () => {
-    document.querySelectorAll("audio, video").forEach(el => {
-      (el as any).play().catch(() => {});
+    document.querySelectorAll("audio, video").forEach((el) => {
+      (el as HTMLMediaElement).play().catch(() => {});
     });
     setAudioBlocked(false);
   };
 
-  // ---- Not in room: show landing page ----
   if (!isInRoom) {
-    return <LandingPage />;
+    return (
+      <LandingPage
+        initialRoomId={deepLinkState?.roomId}
+        initialError={deepLinkState?.error}
+      />
+    );
   }
 
   const otherParticipants =
     room?.participants.filter((p) => p.id !== participant?.id) || [];
 
-  // Screen streams are classified at the WebRTC layer now — a stream in
-  // this map IS a screen share, no presence-flag guesswork needed.
   const screenShares = Array.from(screenStreams.entries())
     .filter(([id]) => otherParticipants.some((p) => p.id === id))
     .map(([id, stream]) => ({
@@ -704,50 +1242,76 @@ export default function Room() {
       stream,
     }));
 
+  const typingList = Array.from(typingPeers.values());
+  const activeTheme = THEMES[themeIndex].id;
+
   return (
-    <div className="room">
-      <GlobalMusicPlayer 
-        activitySync={activitySyncRef.current} 
-        onStartLocalStream={(stream) => {
-          if (webrtcRef.current) webrtcRef.current.setLocalStream(stream);
-        }}
-        onStopLocalStream={() => {
-          if (webrtcRef.current && localStreamRef.current) {
-            webrtcRef.current.setLocalStream(localStreamRef.current);
-          }
-        }}
+    <div
+      className="room"
+      data-theme={activeTheme !== "default" ? activeTheme : undefined}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes("Files")) {
+          e.preventDefault();
+          setIsDraggingFile(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) {
+          setIsDraggingFile(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(false);
+        const file = e.dataTransfer?.files?.[0];
+        if (file) sendFileOverWebRTC(file);
+      }}
+    >
+      <GlobalMusicPlayer
+        activitySync={activitySyncRef.current}
+        onStartLocalStream={handleStartMusicStream}
+        onStopLocalStream={handleStopMusicStream}
       />
+
       {audioBlocked && (
-        <div 
-          className="audio-blocked-overlay" 
-          onClick={handleEnableAudio}
-          style={{
-            position: "fixed",
-            top: 0, left: 0, right: 0, bottom: 0,
-            backgroundColor: "rgba(0,0,0,0.8)",
-            zIndex: 9999,
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
-            cursor: "pointer"
-          }}
-        >
-          <div style={{
-            background: "var(--bg-secondary)",
-            padding: "24px 32px",
-            borderRadius: "12px",
-            textAlign: "center",
-            border: "1px solid var(--border-color)",
-            boxShadow: "0 10px 40px rgba(0,0,0,0.5)"
-          }}>
-            <h3 style={{ margin: "0 0 12px 0", color: "var(--text-primary)" }}>Browser Blocked Autoplay</h3>
-            <p style={{ margin: "0 0 24px 0", color: "var(--text-secondary)" }}>
-              Please click anywhere to enable audio and media playback for this room.
-            </p>
+        <div className="modal-backdrop" onClick={handleEnableAudio}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3>Enable Room Audio</h3>
+            <p>Your browser paused autoplay. Click below to start hearing your room.</p>
             <button className="primary-btn" onClick={handleEnableAudio}>
               Enable Audio
             </button>
+          </div>
+        </div>
+      )}
+
+      {showShortcuts && (
+        <div className="modal-backdrop" onClick={() => setShowShortcuts(false)}>
+          <div className="modal-card shortcuts-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Shortcuts &amp; Tricks</h3>
+              <button className="icon-close-btn" onClick={() => setShowShortcuts(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="shortcuts-list">
+              <div><span>Mute / Unmute</span><kbd>M</kbd></div>
+              <div><span>Toggle Camera</span><kbd>V</kbd></div>
+              <div><span>Push-to-Talk (when enabled)</span><kbd>Hold Space</kbd></div>
+              <div><span>Toggle Chat</span><kbd>C</kbd></div>
+              <div><span>Switch Activity</span><kbd>Alt + 1–5</kbd></div>
+              <div><span>Chat Commands</span><code>/help /roll /coin /gg</code></div>
+              <div><span>Secret Party Mode</span><code>↑↑↓↓←→←→BA</code></div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isDraggingFile && (
+        <div className="drop-overlay">
+          <div className="drop-overlay-box">
+            <Paperclip size={28} />
+            <span>Drop file to stream directly P2P</span>
           </div>
         </div>
       )}
@@ -756,20 +1320,22 @@ export default function Room() {
         currentActivity={currentActivity}
         onActivityChange={handleActivityChange}
         activitySync={activitySyncRef.current}
+        onLogoClick={handleLogoClick}
       />
 
       <main className="room-main">
-        <div className="room-header">
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <header className="room-header">
+          <div className="room-header-left">
             <h2>{room?.name || "Room"}</h2>
-            <div
+            <button
+              type="button"
               className="room-id-badge"
               onClick={handleCopyRoomId}
-              title="Click to copy Room ID"
+              title="Copy Room ID"
             >
-              <span>ID: {room?.id?.slice(0, 8)}...</span>
-              {copiedId ? <Check size={14} /> : <Copy size={14} />}
-            </div>
+              <span>{room?.id?.slice(0, 8)}…</span>
+              {copiedId ? <Check size={13} /> : <Copy size={13} />}
+            </button>
           </div>
           <div className="room-header-actions">
             <span className="participant-count">
@@ -777,77 +1343,166 @@ export default function Room() {
               {room?.participants.length || 0}
             </span>
             <button
+              type="button"
+              className="header-icon-btn"
+              onClick={() => setShowShortcuts(true)}
+              title="Keyboard Shortcuts (?)"
+            >
+              <Keyboard size={16} />
+            </button>
+            <button
+              type="button"
               className={`chat-toggle ${showChat ? "active" : ""}`}
               onClick={() => setShowChat(!showChat)}
-              title="Chat"
+              title="Chat (C)"
             >
               <MessageSquare size={16} />
+              {unreadCount > 0 && !showChat && (
+                <span className="chat-unread-badge">{unreadCount > 9 ? "9+" : unreadCount}</span>
+              )}
             </button>
           </div>
-        </div>
+        </header>
 
         <div className="room-content">
           <ParticipantGrid
             participants={room?.participants || []}
             localParticipant={participant ?? undefined}
             localStream={localStreamRef.current}
+            localStreamVersion={localStreamVersion}
             remoteStreams={remoteStreams}
+            audioOutputId={audioOutputId}
           />
 
-          {currentActivity === "watch" && <WatchActivity activitySync={activitySyncRef.current} />}
-          {currentActivity === "music" && (
-            <MusicActivity 
-              activitySync={activitySyncRef.current}
-              onStartLocalStream={(stream) => webrtcRef.current?.setAuxAudioStream(stream)}
-              onStopLocalStream={() => webrtcRef.current?.setAuxAudioStream(null)}
-            />
-          )}
-          {currentActivity === "whiteboard" && <WhiteboardActivity />}
-          {currentActivity === "code" && <CodeActivity />}
+          <Suspense
+            fallback={
+              <div className="activity-loading">
+                Loading activity…
+              </div>
+            }
+          >
+            {visitedActivities.has("watch") && (
+              <div
+                className="activity-slot"
+                style={{
+                  zIndex: currentActivity === "watch" ? 2 : -1,
+                  visibility: currentActivity === "watch" ? "visible" : "hidden",
+                  pointerEvents: currentActivity === "watch" ? "auto" : "none",
+                }}
+              >
+                <WatchActivity activitySync={activitySyncRef.current} />
+              </div>
+            )}
+            {visitedActivities.has("music") && (
+              <div
+                className="activity-slot"
+                style={{
+                  zIndex: currentActivity === "music" ? 2 : -1,
+                  visibility: currentActivity === "music" ? "visible" : "hidden",
+                  pointerEvents: currentActivity === "music" ? "auto" : "none",
+                }}
+              >
+                <MusicActivity
+                  activitySync={activitySyncRef.current}
+                  onStartLocalStream={handleStartMusicStream}
+                  onStopLocalStream={handleStopMusicStream}
+                />
+              </div>
+            )}
+            {visitedActivities.has("whiteboard") && (
+              <div
+                className="activity-slot"
+                style={{
+                  zIndex: currentActivity === "whiteboard" ? 2 : -1,
+                  visibility: currentActivity === "whiteboard" ? "visible" : "hidden",
+                  pointerEvents: currentActivity === "whiteboard" ? "auto" : "none",
+                }}
+              >
+                <WhiteboardActivity />
+              </div>
+            )}
+            {visitedActivities.has("code") && (
+              <div
+                className="activity-slot"
+                style={{
+                  zIndex: currentActivity === "code" ? 2 : -1,
+                  visibility: currentActivity === "code" ? "visible" : "hidden",
+                  pointerEvents: currentActivity === "code" ? "auto" : "none",
+                }}
+              >
+                <CodeActivity />
+              </div>
+            )}
+          </Suspense>
 
           {showChat && (
-            <div className="chat-panel">
-              <div className="chat-panel-header">Chat</div>
+            <aside className="chat-panel">
+              <div className="chat-panel-header">
+                <span>Room Chat</span>
+                <button
+                  type="button"
+                  className="icon-close-btn"
+                  onClick={() => setShowChat(false)}
+                  title="Close chat"
+                >
+                  <X size={15} />
+                </button>
+              </div>
               <div className="chat-messages">
                 {chatMessages.length === 0 && (
-                  <p
-                    style={{
-                      color: "var(--text-tertiary)",
-                      fontSize: 13,
-                    }}
-                  >
-                    No messages yet. Say hello!
+                  <p className="chat-empty-hint">
+                    No messages yet. Say hi or type <code>/help</code> for commands.
                   </p>
                 )}
                 {chatMessages.map((msg, i) => (
-                  <div key={i} className="chat-message">
-                    <span className="chat-message-author">
-                      {msg.fromName}
-                    </span>
+                  <div
+                    key={msg.id || i}
+                    className={`chat-message ${msg.fromId === "system" ? "system" : ""}`}
+                  >
+                    <div className="chat-message-meta">
+                      <span className="chat-message-author">{msg.fromName}</span>
+                      <span className="chat-message-time">{formatTimeShort(msg.timestamp)}</span>
+                    </div>
                     <span className="chat-message-text">{msg.text}</span>
                     {msg.fileUrl && (
-                      <a href={msg.fileUrl} download={msg.fileName} className="chat-file-attachment">
+                      <a
+                        href={msg.fileUrl}
+                        download={msg.fileName}
+                        className="chat-file-attachment"
+                      >
                         <Download size={14} />
-                        <span>{msg.fileName}</span>
+                        <span className="chat-file-name">{msg.fileName}</span>
                         <span className="chat-file-size">{formatBytes(msg.fileSize || 0)}</span>
                       </a>
                     )}
                   </div>
                 ))}
-                
-                {/* Render active incoming file transfers */}
-                {Array.from(fileTransfers.values()).filter(tf => !tf.objectUrl).map(tf => (
-                  <div key={tf.id} className="chat-file-transfer">
-                    <div className="transfer-info">
-                      <span>Receiving: {tf.name}</span>
-                      <span>{Math.round((tf.received / tf.size) * 100)}%</span>
+
+                {Array.from(fileTransfers.values())
+                  .filter((tf) => !tf.objectUrl)
+                  .map((tf) => (
+                    <div key={tf.id} className="chat-file-transfer">
+                      <div className="transfer-info">
+                        <span>Receiving: {tf.name}</span>
+                        <span>{Math.round((tf.received / Math.max(1, tf.size)) * 100)}%</span>
+                      </div>
+                      <div className="transfer-progress-bar">
+                        <div
+                          className="transfer-progress-fill"
+                          style={{ width: `${(tf.received / Math.max(1, tf.size)) * 100}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="transfer-progress-bar">
-                      <div className="transfer-progress-fill" style={{ width: `${(tf.received / tf.size) * 100}%` }} />
-                    </div>
-                  </div>
-                ))}
+                  ))}
+                <div ref={chatEndRef} />
               </div>
+
+              {typingList.length > 0 && (
+                <div className="chat-typing-bar">
+                  {typingList.join(", ")} {typingList.length === 1 ? "is" : "are"} typing…
+                </div>
+              )}
+
               <div className="chat-input-area">
                 <input
                   type="file"
@@ -855,87 +1510,234 @@ export default function Room() {
                   style={{ display: "none" }}
                   onChange={handleFileSend}
                 />
-                <label htmlFor="chat-file-upload" className="chat-attach-btn" title="Send a file (P2P)">
-                  <Paperclip size={18} />
+                <label
+                  htmlFor="chat-file-upload"
+                  className="chat-attach-btn"
+                  title="Send a file (P2P)"
+                >
+                  <Paperclip size={16} />
                 </label>
                 <input
+                  ref={chatInputRef}
                   id="chat-input"
-                  onKeyDown={(e) =>
-                    e.key === "Enter" && handleSendChat()
-                  }
-                  placeholder="Type a message..."
+                  onChange={handleChatTyping}
+                  onKeyDown={(e) => e.key === "Enter" && handleSendChat()}
+                  placeholder="Message or /help…"
                 />
-                <button
-                  className="chat-send-btn"
-                  onClick={handleSendChat}
-                >
+                <button type="button" className="chat-send-btn" onClick={handleSendChat}>
                   Send
                 </button>
               </div>
+            </aside>
+          )}
+
+          {/* Floating Reactions Layer */}
+          {reactions.length > 0 && (
+            <div className="reactions-layer" aria-hidden="true">
+              {reactions.map((r) => (
+                <div
+                  key={r.id}
+                  className="floating-reaction"
+                  style={{ left: `${r.leftPct}%` }}
+                >
+                  <span className="floating-reaction-emoji">{r.emoji}</span>
+                  <span className="floating-reaction-sender">{r.sender}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Confetti Easter Egg Layer */}
+          {confetti.length > 0 && (
+            <div className="confetti-layer" aria-hidden="true">
+              {confetti.map((c) => (
+                <span
+                  key={c.id}
+                  className="confetti-piece"
+                  style={{
+                    left: `${c.leftPct}%`,
+                    backgroundColor: c.color,
+                    animationDelay: `${c.delayMs}ms`,
+                    animationDuration: `${c.durationMs}ms`,
+                    ["--drift" as string]: `${c.driftPx}px`,
+                  }}
+                />
+              ))}
             </div>
           )}
 
           <FloatingScreenShare shares={screenShares} />
         </div>
+
+        <div className="bottom-bar">
+          <InlineDevicePicker
+            currentAudioInput={audioInputId}
+            currentAudioOutput={audioOutputId}
+            refreshKey={localStreamVersion}
+            activeStream={localStreamRef.current}
+            onAudioInputChange={async (deviceId) => {
+              setAudioInputId(deviceId);
+              try {
+                const newAudioStream = await navigator.mediaDevices.getUserMedia({
+                  audio: {
+                    deviceId: { exact: deviceId },
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true,
+                  },
+                });
+                const newAudioTrack = newAudioStream.getAudioTracks()[0];
+                if (!newAudioTrack) return;
+                newAudioTrack.enabled = !useRoomStore.getState().isMuted;
+
+                const existing = localStreamRef.current;
+                if (existing) {
+                  existing.getAudioTracks().forEach((t) => {
+                    t.stop();
+                    existing.removeTrack(t);
+                  });
+                  existing.addTrack(newAudioTrack);
+                } else {
+                  localStreamRef.current = newAudioStream;
+                }
+                webrtcRef.current?.setLocalStream(localStreamRef.current);
+                setLocalStreamVersion((v) => v + 1);
+              } catch (err) {
+                console.error("Failed to switch mic:", err);
+              }
+            }}
+            onAudioOutputChange={async (deviceId) => {
+              setAudioOutputId(deviceId);
+              document.querySelectorAll("audio").forEach((el: any) => {
+                if (el.setSinkId) {
+                  el.setSinkId(deviceId).catch(() => {});
+                }
+              });
+            }}
+          />
+
+          <div className="bottom-bar-controls">
+            <button
+              type="button"
+              className={`control-btn ${isMuted ? "active" : ""}`}
+              onClick={handleToggleMute}
+              title={pttMode ? "Push-to-Talk active (hold Space)" : "Mute / Unmute (M)"}
+            >
+              {isMuted ? <MicOff size={18} /> : <Mic size={18} />}
+              <span>{pttMode ? (pttTalking ? "Talking" : "Hold ␣") : isMuted ? "Unmute" : "Mute"}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`control-btn ${pttMode ? "ptt-on" : ""}`}
+              onClick={handleTogglePttMode}
+              title="Toggle Push-to-Talk (Hold Space)"
+            >
+              <Radio size={18} />
+              <span>PTT</span>
+            </button>
+
+            <button
+              type="button"
+              className={`control-btn ${isVideoOn ? "cam-on" : ""}`}
+              onClick={handleToggleVideo}
+              title="Toggle Camera (V)"
+            >
+              {isVideoOn ? <Video size={18} /> : <VideoOff size={18} />}
+              <span>{isVideoOn ? "Cam On" : "Cam Off"}</span>
+            </button>
+
+            <ScreenShareControls
+              isScreenSharing={isScreenSharing}
+              options={screenOptions}
+              onOptionsChange={handleScreenOptionsChange}
+              onToggleShare={handleToggleScreenShare}
+            />
+
+            <div className="dock-popover-wrap" ref={reactionsWrapRef}>
+              {showReactionsMenu && (
+                <div className="dock-popover reactions-popover">
+                  {QUICK_REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      className="reaction-choice-btn"
+                      onClick={() => sendReaction(emoji)}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="reaction-choice-btn"
+                    title="Confetti!"
+                    onClick={() => {
+                      triggerConfetti(true);
+                      broadcastRoomEvent({
+                        type: "confetti",
+                        fromName: participant?.displayName || "Someone",
+                      });
+                      setShowReactionsMenu(false);
+                    }}
+                  >
+                    <Sparkles size={16} />
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                className={`control-btn ${showReactionsMenu ? "cam-on" : ""}`}
+                onClick={() => {
+                  setShowReactionsMenu((s) => !s);
+                  setShowSoundboardMenu(false);
+                }}
+                title="Send Reaction"
+              >
+                <Smile size={18} />
+                <span>React</span>
+              </button>
+            </div>
+
+            <div className="dock-popover-wrap" ref={soundboardWrapRef}>
+              {showSoundboardMenu && (
+                <div className="dock-popover soundboard-popover">
+                  <div className="dock-popover-title">Soundboard</div>
+                  {SOUNDBOARD_ITEMS.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="soundboard-item-btn"
+                      onClick={() => triggerSound(item.id, item.label)}
+                    >
+                      <span>{item.emoji}</span>
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                className={`control-btn ${showSoundboardMenu ? "cam-on" : ""}`}
+                onClick={() => {
+                  setShowSoundboardMenu((s) => !s);
+                  setShowReactionsMenu(false);
+                }}
+                title="Soundboard"
+              >
+                <Volume2 size={18} />
+                <span>Sounds</span>
+              </button>
+            </div>
+
+            <button type="button" className="control-btn leave-btn" onClick={handleLeave}>
+              <LogOut size={18} />
+              <span>Leave</span>
+            </button>
+          </div>
+        </div>
       </main>
 
-      <ActivityBar
-        currentActivity={currentActivity}
-        onActivityChange={handleActivityChange}
-      />
-
-      <div className="bottom-bar">
-        <InlineDevicePicker
-          currentAudioInput={audioInputId}
-          currentAudioOutput={audioOutputId}
-          onAudioInputChange={async (deviceId) => {
-            setAudioInputId(deviceId);
-            try {
-              const stream = await navigator.mediaDevices.getUserMedia({
-                audio: { deviceId: { exact: deviceId } },
-              });
-              localStreamRef.current = stream;
-              webrtcRef.current?.setLocalStream(stream);
-            } catch (err) {
-              console.error("Failed to switch mic:", err);
-            }
-          }}
-          onAudioOutputChange={async (deviceId) => {
-            setAudioOutputId(deviceId);
-            document.querySelectorAll("audio").forEach((el: any) => {
-              if (el.setSinkId) {
-                el.setSinkId(deviceId).catch(() => {});
-              }
-            });
-          }}
-        />
-        <div className="bottom-bar-controls">
-          <button
-            className={`control-btn ${isMuted ? "active" : ""}`}
-            onClick={handleToggleMute}
-          >
-            {isMuted ? <MicOff size={20} /> : <Mic size={20} />}
-            <span>{isMuted ? "Unmute" : "Mute"}</span>
-          </button>
-          <button
-            className={`control-btn ${isVideoOn ? "" : "active"}`}
-            onClick={handleToggleVideo}
-          >
-            {isVideoOn ? <Video size={20} /> : <VideoOff size={20} />}
-            <span>{isVideoOn ? "Camera On" : "Camera Off"}</span>
-          </button>
-          <ScreenShareControls
-            isScreenSharing={isScreenSharing}
-            options={screenOptions}
-            onOptionsChange={handleScreenOptionsChange}
-            onToggleShare={handleToggleScreenShare}
-          />
-          <button className="control-btn leave-btn" onClick={handleLeave}>
-            <LogOut size={20} />
-            <span>Leave Room</span>
-          </button>
-        </div>
-      </div>
+      {toast && <div className="kith-toast">{toast}</div>}
     </div>
   );
 }
@@ -944,18 +1746,46 @@ export default function Room() {
 // Landing Page
 // ============================================
 
-function LandingPage() {
+function LandingPage({
+  initialRoomId = "",
+  initialError = "",
+}: {
+  initialRoomId?: string;
+  initialError?: string;
+}) {
   const [mode, setMode] = useState<"choose" | "create" | "join" | "created">(
-    "choose"
+    initialRoomId ? "join" : "choose"
   );
   const [roomName, setRoomName] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [joinRoomId, setJoinRoomId] = useState("");
+  const [displayName, setDisplayName] = useState(
+    () => (typeof localStorage !== "undefined" ? localStorage.getItem("kith-display-name") || "" : "")
+  );
+  const [joinRoomId, setJoinRoomId] = useState(initialRoomId);
   const [createdRoomId, setCreatedRoomId] = useState("");
-  const [error, setError] = useState("");
+  const [createdSession, setCreatedSession] = useState<CreateRoomResult | null>(null);
+  const [error, setError] = useState(initialError);
   const [loading, setLoading] = useState(false);
+  const [copiedCreated, setCopiedCreated] = useState(false);
+  const [lastRoom] = useState<{ roomId: string; roomName: string } | null>(() => {
+    try {
+      const raw = localStorage.getItem("kith-last-room");
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
 
-  const { setRoom } = useRoomStore();
+  const setRoom = useRoomStore((s) => s.setRoom);
+
+  useEffect(() => {
+    if (initialRoomId) {
+      setJoinRoomId(initialRoomId);
+      setMode("join");
+    }
+    if (initialError) {
+      setError(initialError);
+    }
+  }, [initialRoomId, initialError]);
 
   const handleCreate = async () => {
     if (!displayName.trim()) {
@@ -969,9 +1799,8 @@ function LandingPage() {
 
     try {
       const result = await createRoomSvc(name, displayName.trim());
+      setCreatedSession(result);
       setCreatedRoomId(result.room.id);
-      // Store room + participant in global state but don't navigate yet
-      // We show the "created" screen first so user can copy the ID
       setLoading(false);
       setMode("created");
     } catch (err: any) {
@@ -981,21 +1810,34 @@ function LandingPage() {
   };
 
   const handleContinueToRoom = async () => {
+    if (createdSession) {
+      setRoom(createdSession.room, createdSession.participant);
+      fetchRoom(createdSession.room.id)
+        .then((freshRoom) => {
+          if (freshRoom) {
+            setRoom(freshRoom, createdSession.participant);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
     try {
       const result = await joinRoomSvc(createdRoomId, displayName.trim());
       setRoom(result.room, result.participant);
     } catch {
-      // If joining fails, try setting room directly from creation
       window.location.href = `/?room=${createdRoomId}`;
     }
   };
 
-  const handleJoin = async () => {
+  const handleJoin = async (overrideRoomId?: string) => {
+    const targetId = (overrideRoomId ?? joinRoomId).trim();
     if (!displayName.trim()) {
+      setJoinRoomId(targetId);
+      setMode("join");
       setError("Please enter your name");
       return;
     }
-    if (!joinRoomId.trim()) {
+    if (!targetId) {
       setError("Please enter a room code");
       return;
     }
@@ -1004,10 +1846,7 @@ function LandingPage() {
     localStorage.setItem("kith-display-name", displayName.trim());
 
     try {
-      const result = await joinRoomSvc(
-        joinRoomId.trim(),
-        displayName.trim()
-      );
+      const result = await joinRoomSvc(targetId, displayName.trim());
       setRoom(result.room, result.participant);
     } catch (err: any) {
       setError(err?.message ?? "Failed to join room");
@@ -1019,8 +1858,15 @@ function LandingPage() {
     <div className="landing">
       <div className="landing-card">
         <div className="landing-logo">
+          <div className="landing-emblem">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="var(--accent)" />
+              <circle cx="9.5" cy="12" r="3.2" stroke="white" strokeWidth="1.9" />
+              <circle cx="14.5" cy="12" r="3.2" stroke="white" strokeWidth="1.9" strokeOpacity="0.85" />
+            </svg>
+          </div>
           <h1>Kith</h1>
-          <p>A persistent digital room for people to feel together.</p>
+          <p>Zero-account voice, HD screenshare, and shared spaces—100% peer-to-peer.</p>
         </div>
 
         {mode === "choose" && (
@@ -1030,7 +1876,8 @@ function LandingPage() {
               onClick={() => setMode("create")}
               disabled={loading}
             >
-              Create a Room
+              <span>Create a Room</span>
+              <ArrowRight size={16} />
             </button>
             <button
               className="landing-btn secondary"
@@ -1039,6 +1886,17 @@ function LandingPage() {
             >
               Join with Code
             </button>
+
+            {lastRoom?.roomId && (
+              <button
+                className="landing-recent-btn"
+                onClick={() => void handleJoin(lastRoom.roomId)}
+                disabled={loading}
+              >
+                <RotateCcw size={14} />
+                <span>Rejoin “{lastRoom.roomName || "Last Room"}”</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -1078,7 +1936,7 @@ function LandingPage() {
                 onClick={handleCreate}
                 disabled={loading}
               >
-                {loading ? "Creating..." : "Create Room"}
+                {loading ? "Creating…" : "Create Room"}
               </button>
             </div>
           </div>
@@ -1086,23 +1944,9 @@ function LandingPage() {
 
         {mode === "created" && (
           <div className="landing-form">
-            <h3
-              style={{
-                textAlign: "center",
-                marginBottom: 10,
-                color: "var(--text-primary)",
-              }}
-            >
-              Room Created!
-            </h3>
-            <p
-              style={{
-                textAlign: "center",
-                color: "var(--text-secondary)",
-                fontSize: 14,
-              }}
-            >
-              Share this Room ID with others so they can join you.
+            <h3 className="created-title">Room Ready</h3>
+            <p className="created-sub">
+              Share this code or invite link so friends can jump straight in.
             </p>
             <div className="created-room-id">
               <code>{createdRoomId}</code>
@@ -1110,16 +1954,15 @@ function LandingPage() {
                 className="landing-btn secondary copy-room-btn"
                 onClick={() => {
                   navigator.clipboard.writeText(createdRoomId);
+                  setCopiedCreated(true);
+                  setTimeout(() => setCopiedCreated(false), 1800);
                 }}
               >
-                Copy
+                {copiedCreated ? "Copied" : "Copy"}
               </button>
             </div>
-            <button
-              className="landing-btn primary"
-              onClick={handleContinueToRoom}
-            >
-              Continue to Room
+            <button className="landing-btn primary" onClick={handleContinueToRoom}>
+              Enter Room
             </button>
           </div>
         )}
@@ -1132,7 +1975,7 @@ function LandingPage() {
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               maxLength={30}
-              autoFocus
+              autoFocus={!displayName}
               onKeyDown={(e) => e.key === "Enter" && handleJoin()}
             />
             <input
@@ -1141,6 +1984,7 @@ function LandingPage() {
               value={joinRoomId}
               onChange={(e) => setJoinRoomId(e.target.value)}
               maxLength={50}
+              autoFocus={Boolean(displayName)}
               onKeyDown={(e) => e.key === "Enter" && handleJoin()}
             />
             {error && <p className="error">{error}</p>}
@@ -1157,10 +2001,10 @@ function LandingPage() {
               </button>
               <button
                 className="landing-btn primary"
-                onClick={handleJoin}
+                onClick={() => handleJoin()}
                 disabled={loading}
               >
-                {loading ? "Joining..." : "Join Room"}
+                {loading ? "Joining…" : "Join Room"}
               </button>
             </div>
           </div>

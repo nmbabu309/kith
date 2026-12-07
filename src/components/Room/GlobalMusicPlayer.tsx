@@ -17,24 +17,34 @@ export default function GlobalMusicPlayer({
   onStartLocalStream, 
   onStopLocalStream 
 }: GlobalMusicPlayerProps) {
-  const { participant, musicState, setMusicState } = useRoomStore();
-  const isHost = musicState.hostId === participant?.id;
+  const participant = useRoomStore((s) => s.participant);
+  const musicUrl = useRoomStore((s) => s.musicState.url);
+  const musicPlaying = useRoomStore((s) => s.musicState.playing);
+  const musicIsLocalFile = useRoomStore((s) => s.musicState.isLocalFile);
+  const musicHostId = useRoomStore((s) => s.musicState.hostId);
+  const musicSeekTo = useRoomStore((s) => s.musicState.seekTo);
+  const setMusicState = useRoomStore((s) => s.setMusicState);
+  const isHost = musicHostId === participant?.id;
 
   const audioRef = useRef<HTMLAudioElement>(null);
   const ytHandleRef = useRef<PlayerHandle | null>(null);
   const ignoreSyncRef = useRef(false);
   const syncIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const onStartLocalStreamRef = useRef(onStartLocalStream);
+  const onStopLocalStreamRef = useRef(onStopLocalStream);
+  onStartLocalStreamRef.current = onStartLocalStream;
+  onStopLocalStreamRef.current = onStopLocalStream;
 
   const getPlayerTime = () => {
     if (audioRef.current) return audioRef.current.currentTime;
     if (ytHandleRef.current) return ytHandleRef.current.getTime();
-    return musicState.time;
+    return useRoomStore.getState().musicState.time;
   };
 
   const getPlayerDuration = () => {
     if (audioRef.current) return audioRef.current.duration || 0;
     if (ytHandleRef.current) return ytHandleRef.current.getDuration();
-    return musicState.duration;
+    return useRoomStore.getState().musicState.duration;
   };
 
   const seekPlayerTime = (time: number) => {
@@ -45,12 +55,12 @@ export default function GlobalMusicPlayer({
     }
   };
 
-  const youtubeId = musicState.url ? getYouTubeId(musicState.url) : null;
-  const isDirectAudio = musicState.url && !youtubeId;
+  const youtubeId = musicUrl ? getYouTubeId(musicUrl) : null;
+  const isDirectAudio = musicUrl && !youtubeId;
 
   // ---- YouTube time/duration polling (replaces react-player callbacks) ----
   useEffect(() => {
-    if (!youtubeId || !musicState.url) return;
+    if (!youtubeId || !musicUrl) return;
     const t = setInterval(() => {
       const h = ytHandleRef.current;
       if (!h) return;
@@ -64,20 +74,22 @@ export default function GlobalMusicPlayer({
       }
     }, 500);
     return () => clearInterval(t);
-  }, [youtubeId, musicState.url]);
+  }, [youtubeId, musicUrl]);
 
   // ---- Host: broadcast position every 3 seconds ----
   useEffect(() => {
-    if (!isHost || !activitySync || !musicState.url) return;
+    if (!isHost || !activitySync || !musicUrl) return;
 
     syncIntervalRef.current = setInterval(() => {
+      const store = useRoomStore.getState().musicState;
       activitySync.broadcast("music", "sync_state", {
-        url: musicState.url,
+        url: store.url,
+        title: store.title,
         time: getPlayerTime(),
-        playing: musicState.playing,
+        playing: store.playing,
         duration: getPlayerDuration(),
         hostId: participant?.id,
-        isLocalFile: musicState.isLocalFile,
+        isLocalFile: store.isLocalFile,
       });
       // also update local state
       setMusicState({
@@ -92,12 +104,12 @@ export default function GlobalMusicPlayer({
         syncIntervalRef.current = null;
       }
     };
-  }, [isHost, activitySync, musicState.url, participant?.id, musicState.playing, musicState.isLocalFile, setMusicState]);
+  }, [isHost, activitySync, musicUrl, participant?.id, musicPlaying, musicIsLocalFile, setMusicState]);
 
   // ---- Capture Stream for Local Files ----
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !isHost || !musicState.url.startsWith("blob:")) return;
+    if (!audio || !isHost || !musicUrl.startsWith("blob:")) return;
 
     let stream: MediaStream | null = null;
     const startCapture = () => {
@@ -106,8 +118,8 @@ export default function GlobalMusicPlayer({
         const captureFn = (audio as any).captureStream || (audio as any).mozCaptureStream;
         if (captureFn) {
           stream = captureFn.call(audio);
-          if (stream && onStartLocalStream) {
-            onStartLocalStream(stream);
+          if (stream) {
+            onStartLocalStreamRef.current?.(stream);
           }
         }
       } catch (err) {
@@ -120,19 +132,22 @@ export default function GlobalMusicPlayer({
 
     return () => {
       audio.removeEventListener("play", startCapture);
-      if (onStopLocalStream) onStopLocalStream();
+      onStopLocalStreamRef.current?.();
     };
-  }, [musicState.url, isHost, onStartLocalStream, onStopLocalStream]);
+  }, [musicUrl, isHost]);
 
   // ---- Listen for sync events from others ----
   useEffect(() => {
     if (!activitySync) return;
 
     const unsub = activitySync.on("music", (event) => {
+      const current = useRoomStore.getState().musicState;
+      const amHost = current.hostId === participant?.id;
       switch (event.action) {
         case "load": {
           setMusicState({
             url: event.data.url || "",
+            title: event.data.title || event.data.url || "",
             isLocalFile: event.data.isLocalFile || false,
             hostId: event.fromId || null,
             playing: false,
@@ -171,14 +186,17 @@ export default function GlobalMusicPlayer({
         }
 
         case "sync_state": {
-          const newState: Partial<typeof musicState> = {
+          const newState: Partial<typeof current> = {
             hostId: event.data.hostId || event.fromId || null,
           };
 
-          if (!isHost) {
-            if (event.data.url && musicState.url !== event.data.url) {
+          if (!amHost) {
+            if (event.data.url && current.url !== event.data.url) {
               newState.url = event.data.url;
               newState.isLocalFile = event.data.isLocalFile || false;
+            }
+            if (event.data.title) {
+              newState.title = event.data.title;
             }
             
             if (event.data.isLocalFile) {
@@ -190,7 +208,7 @@ export default function GlobalMusicPlayer({
               const drift = Math.abs(myTime - event.data.time);
               if (drift > 2) seekPlayerTime(event.data.time);
 
-              if (event.data.playing !== musicState.playing) {
+              if (event.data.playing !== current.playing) {
                 if (event.data.playing && audioRef.current) {
                   audioRef.current.play().catch(e => {
                     console.warn("Autoplay blocked", e);
@@ -211,28 +229,30 @@ export default function GlobalMusicPlayer({
         }
 
         case "close": {
-          if (musicState.url.startsWith("blob:")) URL.revokeObjectURL(musicState.url);
+          if (current.url.startsWith("blob:")) URL.revokeObjectURL(current.url);
           setMusicState({
             url: "",
+            title: "",
             isLocalFile: false,
             playing: false,
             time: 0,
             duration: 0,
             hostId: null
           });
-          onStopLocalStream?.();
+          onStopLocalStreamRef.current?.();
           break;
         }
 
         case "request_sync": {
-          if (isHost) {
+          if (amHost && current.url) {
             activitySync.broadcast("music", "sync_state", {
-              url: musicState.url,
+              url: current.url,
+              title: current.title,
               time: getPlayerTime(),
-              playing: musicState.playing,
+              playing: current.playing,
               duration: getPlayerDuration(),
               hostId: participant?.id,
-              isLocalFile: musicState.isLocalFile,
+              isLocalFile: current.isLocalFile,
             });
           }
           break;
@@ -241,11 +261,11 @@ export default function GlobalMusicPlayer({
     });
 
     return unsub;
-  }, [activitySync, isHost, musicState, participant?.id, setMusicState, onStopLocalStream]);
+  }, [activitySync, participant?.id, setMusicState]);
 
   // ---- Smooth time interpolation for local files on participant side ----
   useEffect(() => {
-    if (isHost || !musicState.isLocalFile || !musicState.playing) return;
+    if (isHost || !musicIsLocalFile || !musicPlaying) return;
 
     const interval = setInterval(() => {
       const state = useRoomStore.getState().musicState;
@@ -255,34 +275,34 @@ export default function GlobalMusicPlayer({
     }, 100);
 
     return () => clearInterval(interval);
-  }, [isHost, musicState.isLocalFile, musicState.playing, setMusicState]);
+  }, [isHost, musicIsLocalFile, musicPlaying, setMusicState]);
 
   // ---- Sync player playing state (YouTube handle or native audio) ----
   useEffect(() => {
     if (youtubeId) {
-      ytHandleRef.current?.setPlaying(musicState.playing);
+      ytHandleRef.current?.setPlaying(musicPlaying);
       return;
     }
     if (!audioRef.current) return;
 
-    if (musicState.playing && audioRef.current.paused) {
+    if (musicPlaying && audioRef.current.paused) {
       audioRef.current.play().catch(e => {
         console.warn("Autoplay blocked", e);
         window.dispatchEvent(new CustomEvent("audio_blocked"));
       });
-    } else if (!musicState.playing && !audioRef.current.paused) {
+    } else if (!musicPlaying && !audioRef.current.paused) {
       audioRef.current.pause();
     }
-  }, [musicState.playing, musicState.url, youtubeId]);
+  }, [musicPlaying, musicUrl, youtubeId]);
 
   // ---- Handle remote or UI seek commands ----
   useEffect(() => {
-    if (musicState.seekTo !== null && musicState.seekTo !== undefined) {
-      seekPlayerTime(musicState.seekTo);
+    if (musicSeekTo !== null && musicSeekTo !== undefined) {
+      seekPlayerTime(musicSeekTo);
       // Immediately reset seekTo so we don't continuously seek
       setMusicState({ seekTo: null });
     }
-  }, [musicState.seekTo, setMusicState]);
+  }, [musicSeekTo, setMusicState]);
 
   // Request sync on mount if not host
   useEffect(() => {
@@ -303,11 +323,11 @@ export default function GlobalMusicPlayer({
             ytHandleRef.current = h;
           }}
         />
-      ) : isDirectAudio && (!musicState.isLocalFile || isHost) ? (
+      ) : isDirectAudio && (!musicIsLocalFile || isHost) ? (
         <audio
           ref={audioRef}
-          src={musicState.url}
-          autoPlay={musicState.playing}
+          src={musicUrl}
+          autoPlay={musicPlaying}
           onTimeUpdate={(e) => {
             if (!ignoreSyncRef.current) {
               setMusicState({ time: (e.target as HTMLAudioElement).currentTime });

@@ -289,7 +289,7 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
                           style={{
                             fontSize: 12, padding: "4px 6px", borderRadius: 6,
                             background: "var(--bg-tertiary)",
-                            color: "var(--text-primary)", border: "1px solid var(--border-color)",
+                            color: "var(--text-primary)", border: "1px solid var(--border)",
                           }}
                         >
                           <option value="">Pass DJ to…</option>

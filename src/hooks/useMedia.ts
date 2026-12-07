@@ -6,6 +6,7 @@ import {
   buildDisplayVideoConstraints,
   DEFAULT_SCREEN_SHARE_OPTIONS,
 } from "@/services/webrtc/screenShareConfig";
+import { waitForPermissionPrime } from "@/utils/permissions";
 
 /**
  * Centralized media stream management hook.
@@ -29,6 +30,7 @@ export function useMedia() {
 
   const initAudio = useCallback(async (deviceId?: string): Promise<MediaStream | null> => {
     try {
+      await waitForPermissionPrime();
       const audioConstraints: any = {
         echoCancellation: true,
         noiseSuppression: true,
@@ -43,6 +45,7 @@ export function useMedia() {
         video: false,
       });
       localStreamRef.current = stream;
+      window.dispatchEvent(new CustomEvent("kith_permissions_updated"));
       return stream;
     } catch {
       console.warn("[useMedia] Microphone access denied");
@@ -84,17 +87,20 @@ export function useMedia() {
 
     if (newVideoOn) {
       try {
-        const videoConstraints: any = true;
-        if (deviceId) {
-          videoConstraints.deviceId = { exact: deviceId };
-        }
+        const videoConstraints: MediaTrackConstraints | boolean = deviceId
+          ? { deviceId: { exact: deviceId } }
+          : true;
         const videoStream = await navigator.mediaDevices.getUserMedia({
           video: videoConstraints,
         });
         const videoTrack = videoStream.getVideoTracks()[0];
 
         if (localStreamRef.current) {
-          // Add video track to existing stream
+          // Stop any stale video tracks before adding the new one
+          localStreamRef.current.getVideoTracks().forEach((t) => {
+            t.stop();
+            localStreamRef.current!.removeTrack(t);
+          });
           localStreamRef.current.addTrack(videoTrack);
         } else {
           localStreamRef.current = videoStream;

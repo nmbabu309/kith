@@ -109,16 +109,14 @@ export async function setRoomLocked(roomId: string, isLocked: boolean): Promise<
 }
 
 export async function fetchRoom(roomId: string): Promise<Room | null> {
-  const { data: roomRow, error: roomErr } = await sb()
-    .from("rooms")
-    .select("*")
-    .eq("id", roomId)
-    .single();
+  const [roomRes, participants] = await Promise.all([
+    sb().from("rooms").select("*").eq("id", roomId).single(),
+    fetchParticipants(roomId),
+  ]);
 
-  if (roomErr || !roomRow) return null;
+  if (roomRes.error || !roomRes.data) return null;
 
-  const participants = await fetchParticipants(roomId);
-  return mapRoom(roomRow, participants);
+  return mapRoom(roomRes.data, participants);
 }
 
 export async function fetchParticipants(roomId: string): Promise<Participant[]> {
@@ -178,7 +176,7 @@ function mapRoom(row: any, participants: Participant[]): Room {
   };
 }
 
-function mapParticipant(row: any): Participant {
+export function mapParticipant(row: any): Participant {
   const seen = row.last_seen_at || row.joined_at;
   return {
     id: row.id,

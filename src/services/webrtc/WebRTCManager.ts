@@ -140,7 +140,11 @@ export class WebRTCManager {
           }
           break;
         case "webrtc_signal":
-          if (msg.senderId !== this.myId && msg.senderId) {
+          if (
+            msg.senderId !== this.myId &&
+            msg.senderId &&
+            (!msg.targetId || msg.targetId === this.myId)
+          ) {
             await this.handleSignal(msg.senderId, msg.signal);
           }
           break;
@@ -335,7 +339,7 @@ export class WebRTCManager {
         this.setOutgoingTrack(ctx, t, "screen_audio")
       );
     }
-    if (this.auxAudioStream && this.localStream) {
+    if (this.auxAudioStream) {
       this.auxAudioStream.getAudioTracks().forEach((t) =>
         this.setOutgoingTrack(ctx, t, "aux_audio")
       );

@@ -23,6 +23,15 @@ export default defineConfig(async () => {
         },
       },
     },
+    optimizeDeps: {
+      include: [
+        "monaco-editor",
+        "@monaco-editor/react",
+        "yjs",
+        "y-monaco",
+        "tldraw",
+      ],
+    },
     // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
     clearScreen: false,
     server: {
