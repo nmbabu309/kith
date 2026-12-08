@@ -3,38 +3,71 @@ import type { PlayerHandle } from "@/services/watch/syncEngine";
 
 /**
  * Thin wrapper around YouTube's official IFrame Player API.
- * react-player v3 proved unreliable; the official API gives us precise
- * state events (buffering, ended), currentTime polling, and seeking.
- *
- * Note: YouTube's iframe only supports discrete playback rates
- * (0.75 / 1 / 1.25 ...), so fine rate-nudging is unavailable here —
- * the sync engine falls back to throttled micro-seeks instead.
+ * Attaches the PlayerHandle only once YT's `onReady` fires so play/seek
+ * commands never fire into an uninitialized iframe, and surfaces embed errors cleanly.
  */
 
 let ytApiPromise: Promise<void> | null = null;
 
 function loadYouTubeApi(): Promise<void> {
   if (ytApiPromise) return ytApiPromise;
-  ytApiPromise = new Promise<void>((resolve) => {
-    if ((window as any).YT && (window as any).YT.Player) {
-      resolve();
+  ytApiPromise = new Promise<void>((resolve, reject) => {
+    const win = window as any;
+    const done = () => {
+      if (win.YT?.ready) {
+        win.YT.ready(() => resolve());
+      } else if (win.YT?.Player) {
+        resolve();
+      }
+    };
+
+    if (win.YT?.Player) {
+      done();
       return;
     }
-    const prev = (window as any).onYouTubeIframeAPIReady;
-    (window as any).onYouTubeIframeAPIReady = () => {
+
+    const prev = win.onYouTubeIframeAPIReady;
+    win.onYouTubeIframeAPIReady = () => {
       prev?.();
-      resolve();
+      done();
     };
-    const tag = document.createElement("script");
-    tag.src = "https://www.youtube.com/iframe_api";
-    document.head.appendChild(tag);
+
+    const existing = document.querySelector('script[src*="youtube.com/iframe_api"]');
+    if (!existing) {
+      const tag = document.createElement("script");
+      tag.src = "https://www.youtube.com/iframe_api";
+      tag.onerror = () => {
+        ytApiPromise = null;
+        reject(new Error("Could not load YouTube Player API. Check network/ad-blocker."));
+      };
+      document.head.appendChild(tag);
+    }
   });
   return ytApiPromise;
 }
 
 export function getYouTubeId(url: string): string | null {
-  const m = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+  const m = url.match(
+    /(?:(?:www\.|m\.|music\.)?youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/
+  );
   return m ? m[1] : null;
+}
+
+function describeYtError(code: number): string {
+  switch (code) {
+    case 2:
+      return "Invalid YouTube video ID.";
+    case 5:
+      return "YouTube HTML5 player error — try reloading the video.";
+    case 100:
+      return "This YouTube video was removed or marked private.";
+    case 101:
+    case 150:
+    case 153:
+      return "This YouTube video has embedding disabled by its uploader.";
+    default:
+      return `YouTube playback error (code ${code}).`;
+  }
 }
 
 interface YouTubePlayerProps {
@@ -45,13 +78,27 @@ interface YouTubePlayerProps {
   onHandle?: (h: PlayerHandle | null) => void;
   onReady?: () => void;
   onEnded?: () => void;
+  onError?: (message: string) => void;
 }
 
-export default function YouTubePlayer({ url, hidden, onHandle, onReady, onEnded }: YouTubePlayerProps) {
+export default function YouTubePlayer({
+  url,
+  hidden,
+  onHandle,
+  onReady,
+  onEnded,
+  onError,
+}: YouTubePlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<any>(null);
   const onEndedRef = useRef(onEnded);
+  const onReadyRef = useRef(onReady);
+  const onErrorRef = useRef(onError);
+  const onHandleRef = useRef(onHandle);
   onEndedRef.current = onEnded;
+  onReadyRef.current = onReady;
+  onErrorRef.current = onError;
+  onHandleRef.current = onHandle;
 
   const videoId = getYouTubeId(url);
 
@@ -59,82 +106,119 @@ export default function YouTubePlayer({ url, hidden, onHandle, onReady, onEnded 
     let disposed = false;
     const el = containerRef.current;
     if (!videoId || !el) {
-      // No valid video — tear down any existing player.
       if (playerRef.current) {
         try { playerRef.current.destroy(); } catch { /* noop */ }
         playerRef.current = null;
-        onHandle?.(null);
       }
+      onHandleRef.current?.(null);
       return;
     }
 
-    loadYouTubeApi().then(() => {
-      if (disposed || !containerRef.current) return;
-      // Replace container contents with a fresh div for YT to hijack.
-      const mount = document.createElement("div");
-      containerRef.current.innerHTML = "";
-      containerRef.current.appendChild(mount);
+    onHandleRef.current?.(null);
 
-      playerRef.current = new (window as any).YT.Player(mount, {
-        videoId,
-        playerVars: {
-          playsinline: 1,
-          rel: 0,
-          modestbranding: 1,
-        },
-        events: {
-          onReady: () => {
-            if (disposed) return;
-            onReady?.();
+    loadYouTubeApi()
+      .then(() => {
+        if (disposed || !containerRef.current) return;
+        const mount = document.createElement("div");
+        mount.style.width = "100%";
+        mount.style.height = "100%";
+        containerRef.current.innerHTML = "";
+        containerRef.current.appendChild(mount);
+
+        const origin =
+          typeof window !== "undefined" &&
+          (window.location.protocol === "http:" || window.location.protocol === "https:")
+            ? window.location.origin
+            : undefined;
+
+        playerRef.current = new (window as any).YT.Player(mount, {
+          width: "100%",
+          height: "100%",
+          videoId,
+          playerVars: {
+            playsinline: 1,
+            rel: 0,
+            modestbranding: 1,
+            enablejsapi: 1,
+            ...(origin ? { origin } : {}),
           },
-          onStateChange: (e: any) => {
-            if (e.data === (window as any).YT.PlayerState.ENDED) onEndedRef.current?.();
+          events: {
+            onReady: () => {
+              if (disposed) return;
+              const handle: PlayerHandle = {
+                getTime: () => playerRef.current?.getCurrentTime?.() ?? 0,
+                getDuration: () => playerRef.current?.getDuration?.() ?? 0,
+                seek: (t) => playerRef.current?.seekTo?.(t, true),
+                setPlaying: (p) => {
+                  try {
+                    if (p) playerRef.current?.playVideo?.();
+                    else playerRef.current?.pauseVideo?.();
+                  } catch { /* ignore transient iframe state */ }
+                },
+                setVolume: (v) => {
+                  try {
+                    playerRef.current?.setVolume?.(Math.max(0, Math.min(100, v)));
+                  } catch { /* noop */ }
+                },
+                setMuted: (m) => {
+                  try {
+                    if (m) playerRef.current?.mute?.();
+                    else playerRef.current?.unMute?.();
+                  } catch { /* noop */ }
+                },
+                supportsFineRate: false,
+                setRate: (r) => {
+                  try {
+                    const allowed = playerRef.current?.getAvailablePlaybackRates?.() ?? [1];
+                    const nearest = allowed.reduce(
+                      (best: number, v: number) =>
+                        Math.abs(v - r) < Math.abs(best - r) ? v : best,
+                      allowed[0]
+                    );
+                    playerRef.current?.setPlaybackRate?.(nearest);
+                  } catch { /* noop */ }
+                },
+                isBuffering: () => {
+                  try {
+                    const s = playerRef.current?.getPlayerState?.();
+                    return s === 3 || s === -1;
+                  } catch {
+                    return false;
+                  }
+                },
+              };
+              onHandleRef.current?.(handle);
+              onReadyRef.current?.();
+            },
+            onStateChange: (e: any) => {
+              if (e.data === (window as any).YT?.PlayerState?.ENDED) {
+                onEndedRef.current?.();
+              }
+            },
+            onError: (e: any) => {
+              if (!disposed) {
+                onErrorRef.current?.(describeYtError(Number(e?.data ?? 0)));
+              }
+            },
           },
-        },
+        });
+      })
+      .catch((err: unknown) => {
+        if (!disposed) {
+          onErrorRef.current?.(
+            err instanceof Error ? err.message : "Failed to initialize YouTube player"
+          );
+        }
       });
-
-      const handle: PlayerHandle = {
-        getTime: () => playerRef.current?.getCurrentTime?.() ?? 0,
-        getDuration: () => playerRef.current?.getDuration?.() ?? 0,
-        seek: (t) => playerRef.current?.seekTo?.(t, true),
-        setPlaying: (p) => {
-          try {
-            if (p) playerRef.current?.playVideo?.();
-            else playerRef.current?.pauseVideo?.();
-          } catch { /* not ready yet */ }
-        },
-        supportsFineRate: false,
-        setRate: (r) => {
-          try {
-            // Snap to nearest supported discrete rate.
-            const allowed = playerRef.current?.getAvailablePlaybackRates?.() ?? [1];
-            const nearest = allowed.reduce((best: number, v: number) =>
-              Math.abs(v - r) < Math.abs(best - r) ? v : best, allowed[0]);
-            playerRef.current?.setPlaybackRate?.(nearest);
-          } catch { /* noop */ }
-        },
-        isBuffering: () => {
-          try {
-            const s = playerRef.current?.getPlayerState?.();
-            return s === 3 || s === -1; // BUFFERING or UNSTARTED
-          } catch {
-            return false;
-          }
-        },
-      };
-      onHandle?.(handle);
-    });
 
     return () => {
       disposed = true;
+      onHandleRef.current?.(null);
       if (playerRef.current) {
         try { playerRef.current.destroy(); } catch { /* noop */ }
         playerRef.current = null;
-        onHandle?.(null);
       }
     };
-    // Recreate when the video changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoId]);
 
   return (

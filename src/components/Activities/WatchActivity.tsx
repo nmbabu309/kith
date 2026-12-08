@@ -10,6 +10,11 @@ import {
   ListVideo,
   Trash2,
   Magnet,
+  Volume2,
+  VolumeX,
+  Maximize2,
+  Minimize2,
+  AlertCircle,
 } from "lucide-react";
 import { useRoomStore } from "@/stores/roomStore";
 import {
@@ -22,6 +27,7 @@ import FilePlayer from "./players/FilePlayer";
 
 interface WatchActivityProps {
   activitySync: import("@/services/activities/ActivitySyncService").ActivitySyncService | null;
+  isActive?: boolean;
 }
 
 interface WatchQueueItem {
@@ -79,7 +85,7 @@ const INITIAL_UI: EngineUIState = {
   lastDrift: 0,
 };
 
-export default function WatchActivity({ activitySync }: WatchActivityProps) {
+export default function WatchActivity({ activitySync, isActive = true }: WatchActivityProps) {
   const { room, participant } = useRoomStore();
   const myId = participant?.id ?? "";
 
@@ -88,6 +94,11 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
   const [queue, setQueue] = useState<WatchQueueItem[]>([]);
   const [showQueue, setShowQueue] = useState(false);
   const [watchReactions, setWatchReactions] = useState<WatchReactionBubble[]>([]);
+  const [playerError, setPlayerError] = useState<string | null>(null);
+  const [volume, setVolume] = useState(85);
+  const [isMuted, setIsMuted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const watchPlayerElRef = useRef<HTMLDivElement | null>(null);
   const [magnetState, setMagnetState] = useState<{
     magnet: string | null;
     streamUrl: string | null;
@@ -193,6 +204,7 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
     }
 
     if (!isTauriRuntime()) {
+      engineRef.current?.clearWaitingReady();
       setMagnetState({
         magnet: rawUrl,
         streamUrl: null,
@@ -200,7 +212,7 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
         torrentId: null,
         loading: false,
         error:
-          "Magnet streaming runs natively in Kith Desktop (.exe) because browsers block TCP/UDP torrent sockets. Use YouTube, a direct MP4 link, or open Kith Desktop.",
+          "Magnet streaming runs natively in Kith Desktop (.exe) & Android builds — browsers block TCP/UDP torrent sockets. Use YouTube, a direct MP4 link, or open Kith Desktop.",
       });
       return;
     }
@@ -246,6 +258,7 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
       } catch (err: unknown) {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : String(err);
+        engineRef.current?.clearWaitingReady();
         setMagnetState({
           magnet: rawUrl,
           streamUrl: null,
@@ -274,6 +287,35 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
     };
   }, []);
 
+  // ---- Reset player error when URL changes ----
+  useEffect(() => {
+    setPlayerError(null);
+  }, [ui.url, ui.epoch]);
+
+  // ---- Pause Watch audio when switching away to Whiteboard / Stage / Code ----
+  const wasActiveRef = useRef(isActive);
+  useEffect(() => {
+    const prevActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (prevActive && !isActive && ui.playing) {
+      const others = (room?.participants.length ?? 1) > 1;
+      if (!others && engineRef.current?.canControl()) {
+        engineRef.current.commandPause();
+      } else {
+        playerHandleRef.current?.setPlaying(false);
+      }
+    } else if (!prevActive && isActive && ui.playing) {
+      playerHandleRef.current?.setPlaying(true);
+    }
+  }, [isActive, ui.playing, room?.participants.length]);
+
+  // ---- Sync Fullscreen state ----
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFs);
+    return () => document.removeEventListener("fullscreenchange", onFs);
+  }, []);
+
   // ---- Progress ticker for the seek bar ----
   useEffect(() => {
     if (!ui.url) return;
@@ -281,10 +323,51 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
     return () => clearInterval(t);
   }, [ui.url]);
 
-  const attachPlayer = useCallback((h: PlayerHandle | null) => {
-    playerHandleRef.current = h;
-    engineRef.current?.setPlayer(h);
+  const attachPlayer = useCallback(
+    (h: PlayerHandle | null) => {
+      playerHandleRef.current = h;
+      engineRef.current?.setPlayer(h);
+      if (h) {
+        h.setVolume?.(volume);
+        h.setMuted?.(isMuted);
+      }
+    },
+    [volume, isMuted]
+  );
+
+  const handlePlayerError = useCallback((msg: string) => {
+    setPlayerError(msg);
+    engineRef.current?.clearWaitingReady();
   }, []);
+
+  const handleVolumeChange = (nextVol: number) => {
+    const clamped = Math.max(0, Math.min(100, nextVol));
+    setVolume(clamped);
+    const shouldMute = clamped === 0;
+    setIsMuted(shouldMute);
+    playerHandleRef.current?.setVolume?.(clamped);
+    playerHandleRef.current?.setMuted?.(shouldMute);
+  };
+
+  const handleToggleMute = () => {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    playerHandleRef.current?.setMuted?.(nextMuted);
+    if (!nextMuted && volume === 0) {
+      setVolume(60);
+      playerHandleRef.current?.setVolume?.(60);
+    }
+  };
+
+  const handleToggleFullscreen = () => {
+    const el = watchPlayerElRef.current;
+    if (!el) return;
+    if (!document.fullscreenElement) {
+      void el.requestFullscreen?.().catch(() => {});
+    } else {
+      void document.exitFullscreen?.().catch(() => {});
+    }
+  };
 
   const isDj = ui.isDj;
   const canControl = ui.controlMode === "shared" || isDj;
@@ -353,7 +436,7 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
   };
 
   const handleSeekBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!canControl || !duration || !engineRef.current) return;
+    if (!canControl || !duration || playerError || !engineRef.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const pct = (e.clientX - rect.left) / rect.width;
     engineRef.current.commandSeek(pct * duration);
@@ -446,7 +529,7 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
           )}
         </div>
       ) : (
-        <div className="watch-player">
+        <div className="watch-player" ref={watchPlayerElRef}>
           <div className="watch-video-container">
             {isMagnetUrl(ui.url) ? (
               magnetState.streamUrl ? (
@@ -455,6 +538,7 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
                   onHandle={attachPlayer}
                   onReady={() => engineRef.current?.markLocalReady()}
                   onEnded={handleVideoEnded}
+                  onError={handlePlayerError}
                 />
               ) : (
                 <div className="watch-magnet-status">
@@ -468,6 +552,15 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
                     {magnetState.error ||
                       "Resolving torrent metadata and sequentially buffering video pieces…"}
                   </p>
+                  {magnetState.error && canControl && (
+                    <button
+                      type="button"
+                      className="watch-load-btn"
+                      onClick={() => engineRef.current?.commandClose()}
+                    >
+                      Try Another Link
+                    </button>
+                  )}
                 </div>
               )
             ) : getYouTubeId(ui.url) ? (
@@ -476,6 +569,7 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
                 onHandle={attachPlayer}
                 onReady={() => engineRef.current?.markLocalReady()}
                 onEnded={handleVideoEnded}
+                onError={handlePlayerError}
               />
             ) : (
               <FilePlayer
@@ -483,7 +577,25 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
                 onHandle={attachPlayer}
                 onReady={() => engineRef.current?.markLocalReady()}
                 onEnded={handleVideoEnded}
+                onError={handlePlayerError}
               />
+            )}
+
+            {playerError && (
+              <div className="watch-error-overlay" role="alert">
+                <AlertCircle size={26} />
+                <strong>Unable to play video</strong>
+                <p>{playerError}</p>
+                {canControl && (
+                  <button
+                    type="button"
+                    className="watch-load-btn"
+                    onClick={() => engineRef.current?.commandClose()}
+                  >
+                    Try Another Link
+                  </button>
+                )}
+              </div>
             )}
 
             {watchReactions.length > 0 && (
@@ -501,7 +613,10 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
             )}
 
             {/* Ready-up gate overlay (Teams Live Share wait-point pattern) */}
-            {ui.waitingReady && (
+            {ui.waitingReady &&
+              !playerError &&
+              !magnetState.error &&
+              !magnetState.loading && (
               <div
                 style={{
                   position: "absolute",
@@ -536,7 +651,10 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
           </div>
 
           <div className="watch-controls-bar">
-            <div className="watch-progress-bar" onClick={handleSeekBarClick}>
+            <div
+              className={`watch-progress-bar ${!duration || playerError ? "disabled" : ""}`}
+              onClick={handleSeekBarClick}
+            >
               <div
                 className="watch-progress-fill"
                 style={{
@@ -548,21 +666,27 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
             <div className="watch-controls-row">
               <div className="watch-controls-left">
                 <button
-                  disabled={!canControl}
-                  style={{ opacity: canControl ? 1 : 0.4 }}
+                  type="button"
+                  disabled={!canControl || !duration || Boolean(playerError)}
+                  style={{ opacity: canControl && duration && !playerError ? 1 : 0.4 }}
                   onClick={() => engineRef.current?.commandSeek(Math.max(0, shownTime - 10))}
+                  title="Rewind 10s"
+                  aria-label="Rewind 10 seconds"
                 >
                   <SkipBack size={20} fill="currentColor" />
                 </button>
                 <button
+                  type="button"
                   className="watch-play-btn"
-                  disabled={!canControl}
-                  style={{ opacity: canControl ? 1 : 0.4 }}
+                  disabled={!canControl || Boolean(playerError)}
+                  style={{ opacity: canControl && !playerError ? 1 : 0.4 }}
                   onClick={() =>
                     ui.playing
                       ? engineRef.current?.commandPause()
                       : engineRef.current?.commandPlay()
                   }
+                  title={ui.playing ? "Pause" : "Play"}
+                  aria-label={ui.playing ? "Pause video" : "Play video"}
                 >
                   {ui.playing ? (
                     <Pause size={24} fill="currentColor" />
@@ -571,15 +695,41 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
                   )}
                 </button>
                 <button
-                  disabled={!canControl}
-                  style={{ opacity: canControl ? 1 : 0.4 }}
-                  onClick={() => engineRef.current?.commandSeek(shownTime + 10)}
+                  type="button"
+                  disabled={!canControl || !duration || Boolean(playerError)}
+                  style={{ opacity: canControl && duration && !playerError ? 1 : 0.4 }}
+                  onClick={() =>
+                    engineRef.current?.commandSeek(Math.min(duration, shownTime + 10))
+                  }
+                  title="Forward 10s"
+                  aria-label="Forward 10 seconds"
                 >
                   <SkipForward size={20} fill="currentColor" />
                 </button>
                 <span className="watch-time">
                   {formatTime(shownTime)} / {formatTime(duration)}
                 </span>
+                <div className="watch-volume-wrap">
+                  <button
+                    type="button"
+                    className="watch-icon-btn"
+                    onClick={handleToggleMute}
+                    title={isMuted || volume === 0 ? "Unmute" : "Mute"}
+                    aria-label={isMuted || volume === 0 ? "Unmute video" : "Mute video"}
+                  >
+                    {isMuted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={isMuted ? 0 : volume}
+                    onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                    className="watch-volume-slider"
+                    aria-label="Video volume"
+                    title={`Volume: ${isMuted ? 0 : volume}%`}
+                  />
+                </div>
                 {magnetState.fileName && (
                   <span className="watch-magnet-file" title={magnetState.fileName}>
                     🧲 {magnetState.fileName}
@@ -665,11 +815,23 @@ export default function WatchActivity({ activitySync }: WatchActivityProps) {
                     </>
                   )}
 
+                  <button
+                    type="button"
+                    className="watch-queue-toggle"
+                    onClick={handleToggleFullscreen}
+                    title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+                    aria-label={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+                  >
+                    {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                  </button>
+
                   {canControl && (
                     <button
+                      type="button"
                       className="watch-close-btn"
                       onClick={() => engineRef.current?.commandClose()}
                       title="Close video"
+                      aria-label="Close video"
                     >
                       <X size={20} />
                     </button>

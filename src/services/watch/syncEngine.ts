@@ -47,6 +47,8 @@ export interface PlayerHandle {
   getDuration(): number;
   seek(t: number): void;
   setPlaying(p: boolean): void;
+  setVolume?: (volumePct: number) => void;
+  setMuted?: (muted: boolean) => void;
   /** YouTube's iframe API only supports discrete rates — false there. */
   supportsFineRate: boolean;
   setRate(r: number): void;
@@ -89,6 +91,7 @@ export class WatchSyncEngine {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private correctionTimer: ReturnType<typeof setInterval> | null = null;
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
+  private startPlayTimer: ReturnType<typeof setTimeout> | null = null;
 
   private lastCmdAppliedAt = 0;
   private lastSeekAt = 0;
@@ -128,6 +131,7 @@ export class WatchSyncEngine {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.correctionTimer) clearInterval(this.correctionTimer);
     if (this.readyTimer) clearTimeout(this.readyTimer);
+    if (this.startPlayTimer) clearTimeout(this.startPlayTimer);
     this.listeners.clear();
     this.player = null;
   }
@@ -142,6 +146,16 @@ export class WatchSyncEngine {
     this.player = h;
   }
 
+  /** Releases the loading overlay cleanly when a player fails to load. */
+  clearWaitingReady() {
+    if (!this.waitingReady) return;
+    this.waitingReady = false;
+    if (this.readyTimer) {
+      clearTimeout(this.readyTimer);
+      this.readyTimer = null;
+    }
+    this.emit();
+  }
   /** Player wrappers call this when buffered & ready for current epoch. */
   markLocalReady() {
     if (!this.waitingReady || this.selfReady) return;
@@ -182,6 +196,14 @@ export class WatchSyncEngine {
     this.st.url = "";
     this.st.playing = false;
     this.waitingReady = false;
+    if (this.readyTimer) {
+      clearTimeout(this.readyTimer);
+      this.readyTimer = null;
+    }
+    if (this.startPlayTimer) {
+      clearTimeout(this.startPlayTimer);
+      this.startPlayTimer = null;
+    }
     this.broadcast("cmd", { action: "load", url: "", pos: 0, sentAt: Date.now(), epoch: this.st.epoch });
     this.emit();
   }
@@ -297,6 +319,10 @@ export class WatchSyncEngine {
       if (this.readyTimer) {
         clearTimeout(this.readyTimer);
         this.readyTimer = null;
+      }
+      if (this.startPlayTimer) {
+        clearTimeout(this.startPlayTimer);
+        this.startPlayTimer = null;
       }
       if (!this.st.url) {
         this.waitingReady = false;
@@ -445,8 +471,19 @@ export class WatchSyncEngine {
         clearTimeout(this.readyTimer);
         this.readyTimer = null;
       }
+      if (this.startPlayTimer) {
+        clearTimeout(this.startPlayTimer);
+        this.startPlayTimer = null;
+      }
       // Small delay so late-ready clients finish painting the first frame.
-      setTimeout(() => this.commandPlay(), 250);
+      const scheduledEpoch = this.st.epoch;
+      if (this.startPlayTimer) clearTimeout(this.startPlayTimer);
+      this.startPlayTimer = setTimeout(() => {
+        this.startPlayTimer = null;
+        if (this.st.epoch === scheduledEpoch && this.st.url) {
+          this.commandPlay();
+        }
+      }, 250);
       this.emit();
     }
   }

@@ -238,6 +238,7 @@ export default function Room() {
   const signalingRef = useRef<ISignalingService | null>(null);
   const webrtcRef = useRef<WebRTCManager | null>(null);
   const activitySyncRef = useRef<ActivitySyncService | null>(null);
+  const [activitySyncState, setActivitySyncState] = useState<ActivitySyncService | null>(null);
   const mainVideoPeersRef = useRef<Set<string>>(new Set());
   const fileChunksRef = useRef<
     Map<string, { chunks: ArrayBuffer[]; received: number; lastUiAt: number }>
@@ -384,6 +385,7 @@ export default function Room() {
 
     const activitySync = new ActivitySyncService(signaling, manager);
     activitySyncRef.current = activitySync;
+    setActivitySyncState(activitySync);
 
     const handleIncomingRoomEvent = (peerId: string, msg: any) => {
       if (msg.type === "chat_message") {
@@ -644,6 +646,7 @@ export default function Room() {
       typingTimeoutsRef.current.clear();
       activitySync.destroy();
       activitySyncRef.current = null;
+      setActivitySyncState(null);
       manager.disconnect();
       webrtcRef.current = null;
       signalingRef.current = null;
@@ -755,40 +758,61 @@ export default function Room() {
 
   // ---- Deep link or sessionStorage refresh recovery ----
   useEffect(() => {
+    const processInvite = async (inviteInput: string) => {
+      const savedName = localStorage.getItem("kith-display-name") || "Guest";
+      try {
+        const result = await joinRoomWithBackend(inviteInput, savedName);
+        setRoom(result.room, result.participant);
+        if (window.location.search) {
+          window.history.replaceState({}, "", window.location.pathname);
+        }
+      } catch (err: any) {
+        console.error("[Room] Deep link join failed:", err);
+        setDeepLinkState({
+          roomId: inviteInput,
+          error: err?.message ?? "Failed to join room from invite link",
+        });
+      }
+    };
+
+    const onNativeDeepLink = (e: Event) => {
+      const uri = (e as CustomEvent<string>).detail;
+      if (uri) void processInvite(uri);
+    };
+    window.addEventListener("kith_deep_link", onNativeDeepLink);
+
+    const nativeUri = (window as unknown as { __KITH_DEEP_LINK__?: string }).__KITH_DEEP_LINK__;
+    if (nativeUri) {
+      delete (window as unknown as { __KITH_DEEP_LINK__?: string }).__KITH_DEEP_LINK__;
+      void processInvite(nativeUri);
+      return () => window.removeEventListener("kith_deep_link", onNativeDeepLink);
+    }
+
     const params = new URLSearchParams(window.location.search);
     const joinToken = params.get("join");
     const roomId = params.get("room");
     const inviteInput = joinToken ? `kith:${joinToken}` : roomId;
 
     if (inviteInput) {
-      (async () => {
-        const savedName = localStorage.getItem("kith-display-name") || "Guest";
-        try {
-          const result = await joinRoomWithBackend(inviteInput, savedName);
-          setRoom(result.room, result.participant);
-          window.history.replaceState({}, "", window.location.pathname);
-        } catch (err: any) {
-          console.error("[Room] Deep link join failed:", err);
-          setDeepLinkState({
-            roomId: inviteInput,
-            error: err?.message ?? "Failed to join room from invite link",
-          });
-        }
-      })();
-      return;
+      void processInvite(inviteInput);
+      return () => window.removeEventListener("kith_deep_link", onNativeDeepLink);
     }
 
     try {
       const raw = sessionStorage.getItem("kith-session-room");
-      if (!raw) return;
+      if (!raw) return () => window.removeEventListener("kith_deep_link", onNativeDeepLink);
       const parsed = JSON.parse(raw) as { roomId?: string; displayName?: string };
-      if (!parsed.roomId || !parsed.displayName) return;
+      if (!parsed.roomId || !parsed.displayName) {
+        return () => window.removeEventListener("kith_deep_link", onNativeDeepLink);
+      }
       joinRoomWithBackend(parsed.roomId, parsed.displayName)
         .then((res) => setRoom(res.room, res.participant))
         .catch(() => sessionStorage.removeItem("kith-session-room"));
     } catch {
       sessionStorage.removeItem("kith-session-room");
     }
+
+    return () => window.removeEventListener("kith_deep_link", onNativeDeepLink);
   }, []);
 
   // ---- Controls ----
@@ -927,6 +951,9 @@ export default function Room() {
         }
       }
 
+      // Let tldraw handle its own canvas shortcuts (Select V, Hand Space, Draw, etc.)
+      if (currentActivity === "whiteboard") return;
+
       if (isEditableTarget(e.target)) return;
 
       if (pttMode && e.code === "Space" && !e.repeat) {
@@ -975,6 +1002,7 @@ export default function Room() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (currentActivity === "whiteboard") return;
       if (pttMode && e.code === "Space") {
         e.preventDefault();
         setPttTalking(false);
@@ -990,6 +1018,7 @@ export default function Room() {
     };
   }, [
     isInRoom,
+    currentActivity,
     pttMode,
     showCommandPalette,
     participant?.displayName,
@@ -1497,7 +1526,7 @@ export default function Room() {
       }}
     >
       <GlobalMusicPlayer
-        activitySync={activitySyncRef.current}
+        activitySync={activitySyncState}
         onStartLocalStream={handleStartMusicStream}
         onStopLocalStream={handleStopMusicStream}
       />
@@ -1630,7 +1659,7 @@ export default function Room() {
       <Sidebar
         currentActivity={currentActivity}
         onActivityChange={handleActivityChange}
-        activitySync={activitySyncRef.current}
+        activitySync={activitySyncState}
         onLogoClick={handleLogoClick}
       />
 
@@ -1650,7 +1679,7 @@ export default function Room() {
           </div>
           <div className="room-header-actions">
             <FocusTimerPanel
-              activitySync={activitySyncRef.current}
+              activitySync={activitySyncState}
               displayName={participant?.displayName || "Someone"}
               onNotify={showToast}
             />
@@ -1743,7 +1772,7 @@ export default function Room() {
         <div
           className={`room-content ${currentActivity === "none" ? "stage-mode" : ""} ${
             screenShares.length > 0 && currentActivity === "none" ? "has-screen-share" : ""
-          }`}
+          } ${showChat ? "has-chat-open" : ""}`}
         >
           {currentActivity === "none" && screenShares.length > 0 && (
             <FloatingScreenShare
@@ -1869,7 +1898,10 @@ export default function Room() {
               <div
                 className={`activity-slot ${currentActivity === "watch" ? "is-active" : "is-hidden"}`}
               >
-                <WatchActivity activitySync={activitySyncRef.current} />
+                <WatchActivity
+                  activitySync={activitySyncState}
+                  isActive={currentActivity === "watch"}
+                />
               </div>
             )}
             {visitedActivities.has("music") && (
@@ -1877,7 +1909,7 @@ export default function Room() {
                 className={`activity-slot ${currentActivity === "music" ? "is-active" : "is-hidden"}`}
               >
                 <MusicActivity
-                  activitySync={activitySyncRef.current}
+                  activitySync={activitySyncState}
                   onStartLocalStream={handleStartMusicStream}
                   onStopLocalStream={handleStopMusicStream}
                 />
@@ -1887,7 +1919,10 @@ export default function Room() {
               <div
                 className={`activity-slot ${currentActivity === "whiteboard" ? "is-active" : "is-hidden"}`}
               >
-                <WhiteboardActivity activitySync={activitySyncRef.current} />
+                <WhiteboardActivity
+                  activitySync={activitySyncState}
+                  isActive={currentActivity === "whiteboard"}
+                />
               </div>
             )}
             {visitedActivities.has("code") && (

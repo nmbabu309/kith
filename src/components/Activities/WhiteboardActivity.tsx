@@ -30,26 +30,6 @@ class WhiteboardErrorBoundary extends Component<
 > {
   state: { error: string | null } = { error: null };
 
-  private onCspViolation = (e: SecurityPolicyViolationEvent) => {
-    if (
-      e.blockedURI?.includes("tldraw") ||
-      e.sourceFile?.includes("tldraw") ||
-      e.sourceFile?.includes("Whiteboard")
-    ) {
-      this.setState({
-        error: `Blocked by WebView security policy (${e.violatedDirective}): ${e.blockedURI || "inline resource"}`,
-      });
-    }
-  };
-
-  componentDidMount() {
-    window.addEventListener("securitypolicyviolation", this.onCspViolation);
-  }
-
-  componentWillUnmount() {
-    window.removeEventListener("securitypolicyviolation", this.onCspViolation);
-  }
-
   static getDerivedStateFromError(err: Error) {
     return { error: err?.message || "Whiteboard failed to initialize" };
   }
@@ -81,13 +61,24 @@ const isShareable = (record: TLRecord) => {
 
 export default function WhiteboardActivity({
   activitySync = null,
+  isActive = true,
 }: {
   activitySync?: ActivitySyncService | null;
+  isActive?: boolean;
 }) {
   const room = useRoomStore((s) => s.room);
   const participant = useRoomStore((s) => s.participant);
   const [store] = useState(() => createTLStore({ shapeUtils: defaultShapeUtils }));
   const [storeReady, setStoreReady] = useState(false);
+
+  // Recalculate tldraw container bounds whenever switching back to Whiteboard or resizing
+  useEffect(() => {
+    if (!isActive) return;
+    const t = setTimeout(() => {
+      window.dispatchEvent(new Event("resize"));
+    }, 60);
+    return () => clearTimeout(t);
+  }, [isActive]);
   const [game, setGame] = useState<DrawGameState>({
     active: false,
     drawerId: "",
