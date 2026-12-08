@@ -4347,3 +4347,331 @@ body {
   height: 34px;
   font-size: 14px;
 }
+
+/* ============================================
+   Connection Options Modal & Badges
+   ============================================ */
+.landing-conn-bar {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
+.landing-conn-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 180ms var(--ease-out);
+}
+
+.landing-conn-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.landing-conn-btn strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.conn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 8px var(--success);
+}
+
+.conn-dot.warn {
+  background: var(--warning);
+  box-shadow: 0 0 8px var(--warning);
+}
+
+.header-conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 160ms ease;
+}
+
+.header-conn-pill:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.conn-modal-card {
+  max-width: 560px;
+  text-align: left;
+  padding: 22px 24px;
+  max-height: 88vh;
+  overflow-y: auto;
+}
+
+.conn-subtitle {
+  margin: 4px 0 0 !important;
+  font-size: 12.5px !important;
+  color: var(--text-secondary);
+}
+
+.conn-notice {
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: rgba(91, 108, 255, 0.12);
+  border: 1px solid rgba(91, 108, 255, 0.28);
+  color: #c7d2fe;
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+
+.conn-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.conn-mode-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 12px 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: all 170ms var(--ease-out);
+}
+
+.conn-mode-card:hover {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.conn-mode-card.active {
+  border-color: var(--accent);
+  background: rgba(91, 108, 255, 0.14);
+  box-shadow: 0 0 0 1px rgba(91, 108, 255, 0.35);
+}
+
+.conn-mode-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.conn-mode-icon {
+  color: #a5b4fc;
+  display: inline-flex;
+}
+
+.conn-mode-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+}
+
+.conn-mode-card.active .conn-mode-badge {
+  background: rgba(91, 108, 255, 0.28);
+  color: #e0e7ff;
+}
+
+.conn-mode-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.conn-mode-desc {
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: var(--text-secondary);
+}
+
+.conn-config-panel {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+
+.conn-info-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.conn-info-box strong {
+  font-size: 13px;
+  color: #86efac;
+}
+
+.conn-info-box span {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.conn-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.conn-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.conn-field span {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.conn-field input {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+}
+
+.conn-field input:focus {
+  border-color: var(--accent);
+}
+
+.conn-helper-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.conn-helper-text {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.conn-copy-sql-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.conn-copy-sql-btn:hover {
+  border-color: var(--accent);
+  background: rgba(91, 108, 255, 0.16);
+}
+
+.conn-turn-wrap {
+  margin-bottom: 14px;
+}
+
+.conn-turn-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.conn-turn-toggle:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+}
+
+.conn-turn-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  margin-top: 8px;
+  border-radius: var(--radius-md);
+  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--border);
+}
+
+.conn-turn-creds {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.conn-error {
+  margin: 0 0 10px !important;
+  color: #fca5a5 !important;
+  font-size: 12.5px !important;
+}
+
+.conn-footer {
+  position: sticky;
+  bottom: -22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 0 4px;
+  margin-top: 4px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border);
+}
+
+.conn-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+@media (max-width: 540px) {
+  .conn-mode-grid,
+  .conn-turn-creds {
+    grid-template-columns: 1fr;
+  }
+}

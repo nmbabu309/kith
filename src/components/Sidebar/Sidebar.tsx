@@ -1,5 +1,6 @@
 import { useRoomStore } from "@/stores/roomStore";
-import { setRoomLocked } from "@/services/roomService";
+import { setRoomLockedWithBackend as setRoomLocked } from "@/services/connection/roomBackend";
+import { buildInviteUrl, buildShareableRoomCode } from "@/services/connection/connectionConfig";
 import {
   Users,
   Copy,
@@ -71,14 +72,14 @@ export default function Sidebar({
 
   const copyRoomId = async () => {
     if (!room) return;
-    await navigator.clipboard.writeText(room.id);
+    await navigator.clipboard.writeText(buildShareableRoomCode(room.id, room.name));
     setCopiedId(true);
     setTimeout(() => setCopiedId(false), 1800);
   };
 
   const copyInviteLink = async () => {
     if (!room) return;
-    const url = `${window.location.origin}/?room=${room.id}`;
+    const url = buildInviteUrl(room.id, room.name);
     await navigator.clipboard.writeText(url);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 1800);

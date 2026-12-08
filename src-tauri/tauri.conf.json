@@ -33,7 +33,7 @@
         "style-src": "'self' 'unsafe-inline' data: blob: https://fonts.googleapis.com",
         "font-src": "'self' https://fonts.gstatic.com https://cdn.tldraw.com data: blob:",
         "frame-src": "https://www.youtube.com https://www.youtube-nocookie.com",
-        "connect-src": "'self' data: blob: ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:1421 ws://localhost:1421 https://*.supabase.co wss://*.supabase.co https://emkc.org https://cdn.tldraw.com https://unpkg.com",
+        "connect-src": "'self' data: blob: ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:1421 ws://localhost:1421 wss: https://*.supabase.co wss://*.supabase.co https://*.firebaseio.com https://*.firebasedatabase.app https://emkc.org https://cdn.tldraw.com https://unpkg.com",
         "worker-src": "'self' blob:",
         "media-src": "'self' https: http://127.0.0.1:* blob:",
         "img-src": "'self' https: data: blob:"

@@ -1,4 +1,4 @@
-import { SupabaseSignalingService } from "@/services/signaling/SupabaseSignalingService";
+import type { ISignalingService } from "@/services/signaling/types";
 import type { WebRTCManager } from "@/services/webrtc/WebRTCManager";
 
 /**
@@ -17,7 +17,7 @@ export interface ActivityEvent {
 }
 
 export class ActivitySyncService {
-  private signaling: SupabaseSignalingService;
+  private signaling: ISignalingService;
   private webrtc: WebRTCManager | null = null;
   private handlers: Map<string, ActivityEventHandler[]> = new Map();
   private unsubscribe: (() => void) | null = null;
@@ -25,7 +25,7 @@ export class ActivitySyncService {
   private seenSet = new Set<string>();
   private seq = 0;
 
-  constructor(signaling: SupabaseSignalingService, webrtc?: WebRTCManager | null) {
+  constructor(signaling: ISignalingService, webrtc?: WebRTCManager | null) {
     this.signaling = signaling;
     this.webrtc = webrtc ?? null;
     this.setupListener();

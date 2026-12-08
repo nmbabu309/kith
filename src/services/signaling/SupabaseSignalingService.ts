@@ -1,17 +1,18 @@
 import { SupabaseClient, RealtimeChannel } from "@supabase/supabase-js";
 import { getSupabaseClient } from "@/lib/supabase";
+import type { ISignalingService, SignalingMessageHandler } from "./types";
 
 // ---- Signaling via Supabase Realtime Broadcast ----
 
-type MessageHandler = (msg: any) => void;
+export type { SignalingMessageHandler } from "./types";
 
-export class SupabaseSignalingService {
+export class SupabaseSignalingService implements ISignalingService {
   private supabase: SupabaseClient;
   private channel: RealtimeChannel | null = null;
   private roomId: string | null = null;
   private participantId: string;
   private participantName: string = "";
-  private messageHandlers: MessageHandler[] = [];
+  private messageHandlers: SignalingMessageHandler[] = [];
   private isSubscribed = false;
 
   constructor(participantId?: string) {
@@ -117,7 +118,7 @@ export class SupabaseSignalingService {
   }
 
   /** Register message handler */
-  onMessage(handler: MessageHandler): () => void {
+  onMessage(handler: SignalingMessageHandler): () => void {
     this.messageHandlers.push(handler);
     return () => {
       this.messageHandlers = this.messageHandlers.filter((h) => h !== handler);

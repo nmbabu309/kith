@@ -45,17 +45,28 @@ import {
 } from "lucide-react";
 import InlineDevicePicker from "@/components/Room/InlineDevicePicker";
 import FocusTimerPanel from "@/components/Room/FocusTimerPanel";
-import { SupabaseSignalingService } from "@/services/signaling/SupabaseSignalingService";
-import { getAccessToken, getSupabaseClient } from "@/lib/supabase";
+import type { ISignalingService } from "@/services/signaling/types";
+import ConnectionSettingsModal from "./ConnectionSettingsModal";
 import {
-  createRoom as createRoomSvc,
-  joinRoom as joinRoomSvc,
-  leaveRoom as leaveRoomSvc,
-  fetchRoom,
-  mapParticipant,
+  BACKEND_META,
+  getConnectionConfig,
+  isConfigReady,
+  normalizeFirebaseUrl,
+  buildInviteUrl,
+  buildShareableRoomCode,
+} from "@/services/connection/connectionConfig";
+import {
+  createSignalingService,
+  createRoomWithBackend,
+  joinRoomWithBackend,
+  leaveRoomWithBackend,
+  subscribeRoomRoster,
+  type CreateRoomResult,
+} from "@/services/connection/roomBackend";
+import { Settings2 } from "lucide-react";
+import {
   touchPresence,
   cleanupStaleParticipants,
-  type CreateRoomResult,
 } from "@/services/roomService";
 import { WebRTCManager } from "@/services/webrtc/WebRTCManager";
 import {
@@ -217,10 +228,12 @@ export default function Room() {
   const [ambientLevels, setAmbientLevelsState] = useState<Record<AmbientId, number>>(() =>
     getAmbientLevels()
   );
+  const [showConnectionSettings, setShowConnectionSettings] = useState(false);
+  const [connConfigVersion, setConnConfigVersion] = useState(0);
   const [miniOverlay, setMiniOverlay] = useState(false);
   const isTauriApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-  const signalingRef = useRef<SupabaseSignalingService | null>(null);
+  const signalingRef = useRef<ISignalingService | null>(null);
   const webrtcRef = useRef<WebRTCManager | null>(null);
   const activitySyncRef = useRef<ActivitySyncService | null>(null);
   const mainVideoPeersRef = useRef<Set<string>>(new Set());
@@ -356,76 +369,13 @@ export default function Room() {
     return () => document.removeEventListener("mousedown", onDown);
   }, []);
 
-  // ---- Supabase: listen for participant changes ----
-  useEffect(() => {
-    if (!room?.id) return;
-    const supabase = getSupabaseClient();
-    const roomId = room.id;
-
-    const channel = supabase
-      .channel(`room-participants:${roomId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "participants",
-          filter: `room_id=eq.${roomId}`,
-        },
-        async (payload: any) => {
-          const store = useRoomStore.getState();
-          if (payload.eventType === "DELETE" && payload.old?.id) {
-            store.removeParticipant(payload.old.id);
-            return;
-          }
-          if (
-            (payload.eventType === "INSERT" || payload.eventType === "UPDATE") &&
-            payload.new?.id &&
-            store.room
-          ) {
-            const mapped = mapParticipant(payload.new);
-            store.upsertParticipant(mapped);
-            const myId = store.participant?.id;
-            if (mapped.id !== myId && payload.eventType === "INSERT") {
-              playUiCue("join");
-              webrtcRef.current?.addExistingPeers([mapped.id]);
-            }
-            return;
-          }
-
-          const updated = await fetchRoom(roomId);
-          if (updated) {
-            if (store.participant) {
-              const freshSelf =
-                updated.participants.find((p) => p.id === store.participant!.id) ??
-                store.participant;
-              store.setRoom(updated, freshSelf);
-            }
-            if (webrtcRef.current && updated.participants) {
-              const myId = store.participant?.id;
-              const peerIds = updated.participants
-                .filter((p) => p.id !== myId)
-                .map((p) => p.id);
-              if (peerIds.length > 0) {
-                webrtcRef.current.addExistingPeers(peerIds);
-              }
-            }
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [room?.id]);
-
-  // ---- Initialize signaling + WebRTC when in room ----
+  // ---- Initialize signaling + WebRTC + Backend roster sync when in room ----
   useEffect(() => {
     if (!isInRoom || !participant || !room) return;
 
-    const signaling = new SupabaseSignalingService(participant.id);
+    const signaling = createSignalingService(participant.id);
     signalingRef.current = signaling;
+    const unsubRoster = subscribeRoomRoster(room.id, signaling, webrtcRef);
 
     const manager = new WebRTCManager(signaling);
     webrtcRef.current = manager;
@@ -682,6 +632,7 @@ export default function Room() {
     void Promise.all([joinPromise, audioPromise]);
 
     return () => {
+      unsubRoster();
       window.removeEventListener("broadcast_tldraw", handleBroadcastTldraw);
       window.removeEventListener("broadcast_tldraw_request_sync", handleBroadcastTldrawRequestSync);
       window.removeEventListener("broadcast_tldraw_full_sync", handleBroadcastTldrawFullSync);
@@ -701,35 +652,50 @@ export default function Room() {
     };
   }, [isInRoom, participant?.id]);
 
-  // ---- Clean up participant row on tab close ----
+  // ---- Clean up participant row on tab close (Supabase / Firebase) ----
   useEffect(() => {
     if (!isInRoom || !participant) return;
 
+    const cfg = getConnectionConfig();
+    if (cfg.mode !== "supabase" && cfg.mode !== "firebase") return;
+
     const participantId = participant.id;
+    const activeRoomId = room?.id;
     let cachedAccessToken: string | null = null;
-    getAccessToken()
-      .then((t) => {
-        cachedAccessToken = t;
-      })
-      .catch(() => {});
+    if (cfg.mode === "supabase") {
+      import("@/lib/supabase")
+        .then(({ getAccessToken }) => getAccessToken())
+        .then((t) => {
+          cachedAccessToken = t;
+        })
+        .catch(() => {});
+    }
 
     const handleBeforeUnload = () => {
-      const supabaseUrl =
-        import.meta.env.VITE_SUPABASE_URL || localStorage.getItem("kith-supabase-url");
-      const supabaseKey =
-        import.meta.env.VITE_SUPABASE_ANON_KEY || localStorage.getItem("kith-supabase-key");
-      const bearer = cachedAccessToken || supabaseKey;
-      if (supabaseUrl && supabaseKey && bearer && participantId) {
-        const url = `${supabaseUrl}/rest/v1/participants?id=eq.${participantId}`;
-        fetch(url, {
-          method: "DELETE",
-          headers: {
-            apikey: supabaseKey,
-            Authorization: `Bearer ${bearer}`,
-            "Content-Type": "application/json",
-          },
-          keepalive: true,
-        }).catch(() => {});
+      if (cfg.mode === "supabase") {
+        const supabaseUrl = cfg.supabaseUrl;
+        const supabaseKey = cfg.supabaseKey;
+        const bearer = cachedAccessToken || supabaseKey;
+        if (supabaseUrl && supabaseKey && bearer && participantId) {
+          const url = `${supabaseUrl}/rest/v1/participants?id=eq.${participantId}`;
+          fetch(url, {
+            method: "DELETE",
+            headers: {
+              apikey: supabaseKey,
+              Authorization: `Bearer ${bearer}`,
+              "Content-Type": "application/json",
+            },
+            keepalive: true,
+          }).catch(() => {});
+        }
+      } else if (cfg.mode === "firebase" && cfg.firebaseUrl && activeRoomId) {
+        const base = normalizeFirebaseUrl(cfg.firebaseUrl);
+        fetch(
+          `${base}/kith/rooms/${encodeURIComponent(activeRoomId)}/participants/${encodeURIComponent(
+            participantId
+          )}.json`,
+          { method: "DELETE", keepalive: true }
+        ).catch(() => {});
       }
     };
 
@@ -737,11 +703,12 @@ export default function Room() {
     return () => {
       window.removeEventListener("beforeunload", handleBeforeUnload);
     };
-  }, [isInRoom, participant?.id]);
+  }, [isInRoom, participant?.id, room?.id]);
 
-  // ---- Presence heartbeat + ghost sweep ----
+  // ---- Presence heartbeat + ghost sweep (Supabase only) ----
   useEffect(() => {
     if (!isInRoom || !participant || !room?.id) return;
+    if (getConnectionConfig().mode !== "supabase") return;
     const myId = participant.id;
     const roomId = room.id;
     const GHOST_AFTER_MS = 3 * 60 * 1000;
@@ -787,19 +754,21 @@ export default function Room() {
   // ---- Deep link or sessionStorage refresh recovery ----
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const joinToken = params.get("join");
     const roomId = params.get("room");
+    const inviteInput = joinToken ? `kith:${joinToken}` : roomId;
 
-    if (roomId) {
+    if (inviteInput) {
       (async () => {
         const savedName = localStorage.getItem("kith-display-name") || "Guest";
         try {
-          const result = await joinRoomSvc(roomId, savedName);
+          const result = await joinRoomWithBackend(inviteInput, savedName);
           setRoom(result.room, result.participant);
           window.history.replaceState({}, "", window.location.pathname);
         } catch (err: any) {
           console.error("[Room] Deep link join failed:", err);
           setDeepLinkState({
-            roomId,
+            roomId: inviteInput,
             error: err?.message ?? "Failed to join room from invite link",
           });
         }
@@ -812,7 +781,7 @@ export default function Room() {
       if (!raw) return;
       const parsed = JSON.parse(raw) as { roomId?: string; displayName?: string };
       if (!parsed.roomId || !parsed.displayName) return;
-      joinRoomSvc(parsed.roomId, parsed.displayName)
+      joinRoomWithBackend(parsed.roomId, parsed.displayName)
         .then((res) => setRoom(res.room, res.participant))
         .catch(() => sessionStorage.removeItem("kith-session-room"));
     } catch {
@@ -1247,7 +1216,7 @@ export default function Room() {
       setMiniOverlay(false);
     }
     if (participant) {
-      await leaveRoomSvc(participant.id);
+      await leaveRoomWithBackend(room?.id, participant.id);
     }
     webrtcRef.current?.disconnect();
     webrtcRef.current = null;
@@ -1270,20 +1239,20 @@ export default function Room() {
 
   const handleCopyRoomId = useCallback(() => {
     if (room?.id) {
-      navigator.clipboard.writeText(room.id);
+      navigator.clipboard.writeText(buildShareableRoomCode(room.id, room.name));
       setCopiedId(true);
       showToast("Room code copied");
       setTimeout(() => setCopiedId(false), 1800);
     }
-  }, [room?.id, showToast]);
+  }, [room?.id, room?.name, showToast]);
 
   const handleCopyInviteLink = useCallback(() => {
     if (room?.id) {
-      const url = `${window.location.origin}/?room=${room.id}`;
+      const url = buildInviteUrl(room.id, room.name);
       navigator.clipboard.writeText(url);
-      showToast("Invite link copied");
+      showToast("Team invite link copied");
     }
-  }, [room?.id, showToast]);
+  }, [room?.id, room?.name, showToast]);
 
   const handleActivityChange = useCallback(
     (activity: ActivityType) => {
@@ -1431,6 +1400,13 @@ export default function Room() {
       run: handleCopyRoomId,
     },
     {
+      id: "room-conn",
+      label: "Connection Options (P2P / Supabase / Firebase)",
+      hint: BACKEND_META[getConnectionConfig().mode].shortLabel,
+      group: "Room",
+      run: () => setShowConnectionSettings(true),
+    },
+    {
       id: "fx-confetti",
       label: "Throw Confetti",
       hint: "Party",
@@ -1547,6 +1523,16 @@ export default function Room() {
           </div>
         </div>
       )}
+
+      <ConnectionSettingsModal
+        open={showConnectionSettings}
+        inRoom={true}
+        onClose={() => setShowConnectionSettings(false)}
+        onSaved={(cfg) => {
+          setConnConfigVersion((v) => v + 1);
+          showToast(`Saved ${BACKEND_META[cfg.mode].shortLabel} (applies to next room)`);
+        }}
+      />
 
       {showCommandPalette && (
         <div
@@ -1699,6 +1685,17 @@ export default function Room() {
               <Users size={14} />
               {room?.participants.length || 0}
             </span>
+            <button
+              key={connConfigVersion}
+              type="button"
+              className="header-conn-pill"
+              onClick={() => setShowConnectionSettings(true)}
+              title="Connection Options"
+            >
+              <span className="conn-dot" />
+              <span>{BACKEND_META[getConnectionConfig().mode].shortLabel}</span>
+              <Settings2 size={12} />
+            </button>
             <button
               type="button"
               className="header-icon-btn"
@@ -2213,7 +2210,13 @@ export default function Room() {
               </button>
             </div>
 
-            <button type="button" className="control-btn leave-btn" onClick={handleLeave}>
+            <button
+              type="button"
+              className="control-btn leave-btn"
+              onClick={handleLeave}
+              title="Leave Room"
+              aria-label="Leave Room"
+            >
               <LogOut size={18} />
               <span>Leave</span>
             </button>
@@ -2250,6 +2253,8 @@ function LandingPage({
   const [error, setError] = useState(initialError);
   const [loading, setLoading] = useState(false);
   const [copiedCreated, setCopiedCreated] = useState(false);
+  const [showConnModal, setShowConnModal] = useState(false);
+  const [connCfg, setConnCfg] = useState(() => getConnectionConfig());
   const [lastRoom] = useState<{ roomId: string; roomName: string } | null>(() => {
     try {
       const raw = localStorage.getItem("kith-last-room");
@@ -2262,6 +2267,7 @@ function LandingPage({
   const setRoom = useRoomStore((s) => s.setRoom);
 
   useEffect(() => {
+    setConnCfg(getConnectionConfig());
     if (initialRoomId) {
       setJoinRoomId(initialRoomId);
       setMode("join");
@@ -2282,7 +2288,7 @@ function LandingPage({
     const name = roomName.trim() || "Untitled Room";
 
     try {
-      const result = await createRoomSvc(name, displayName.trim());
+      const result = await createRoomWithBackend(name, displayName.trim());
       setCreatedSession(result);
       setCreatedRoomId(result.room.id);
       setLoading(false);
@@ -2296,17 +2302,20 @@ function LandingPage({
   const handleContinueToRoom = async () => {
     if (createdSession) {
       setRoom(createdSession.room, createdSession.participant);
-      fetchRoom(createdSession.room.id)
-        .then((freshRoom) => {
-          if (freshRoom) {
-            setRoom(freshRoom, createdSession.participant);
-          }
-        })
-        .catch(() => {});
+      if (getConnectionConfig().mode === "supabase") {
+        import("@/services/roomService")
+          .then(({ fetchRoom }) => fetchRoom(createdSession.room.id))
+          .then((freshRoom) => {
+            if (freshRoom) {
+              setRoom(freshRoom, createdSession.participant);
+            }
+          })
+          .catch(() => {});
+      }
       return;
     }
     try {
-      const result = await joinRoomSvc(createdRoomId, displayName.trim());
+      const result = await joinRoomWithBackend(createdRoomId, displayName.trim());
       setRoom(result.room, result.participant);
     } catch {
       window.location.href = `/?room=${createdRoomId}`;
@@ -2330,17 +2339,37 @@ function LandingPage({
     localStorage.setItem("kith-display-name", displayName.trim());
 
     try {
-      const result = await joinRoomSvc(targetId, displayName.trim());
+      const result = await joinRoomWithBackend(targetId, displayName.trim());
+      setConnCfg(getConnectionConfig());
       setRoom(result.room, result.participant);
     } catch (err: any) {
+      setConnCfg(getConnectionConfig());
       setError(err?.message ?? "Failed to join room");
       setLoading(false);
     }
   };
 
+  const connReady = isConfigReady(connCfg);
+
   return (
     <div className="landing">
       <div className="landing-card">
+        <div className="landing-conn-bar">
+          <button
+            type="button"
+            className="landing-conn-btn"
+            onClick={() => setShowConnModal(true)}
+            title="Switch between Instant P2P, BYO Supabase, Firebase, or Custom WebSocket"
+          >
+            <span className={`conn-dot ${connReady ? "" : "warn"}`} />
+            <span>
+              <strong>{BACKEND_META[connCfg.mode].shortLabel}</strong>
+              {connReady ? " • Change" : " • Setup needed"}
+            </span>
+            <Settings2 size={13} />
+          </button>
+        </div>
+
         <div className="landing-logo">
           <div className="landing-emblem">
             <svg width="40" height="40" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -2433,16 +2462,18 @@ function LandingPage({
               Share this code or invite link so friends can jump straight in.
             </p>
             <div className="created-room-id">
-              <code>{createdRoomId}</code>
+              <code>{buildShareableRoomCode(createdRoomId, roomName.trim() || "Untitled Room")}</code>
               <button
                 className="landing-btn secondary copy-room-btn"
                 onClick={() => {
-                  navigator.clipboard.writeText(createdRoomId);
+                  navigator.clipboard.writeText(
+                    buildInviteUrl(createdRoomId, roomName.trim() || "Untitled Room")
+                  );
                   setCopiedCreated(true);
                   setTimeout(() => setCopiedCreated(false), 1800);
                 }}
               >
-                {copiedCreated ? "Copied" : "Copy"}
+                {copiedCreated ? "Copied" : "Copy Link"}
               </button>
             </div>
             <button className="landing-btn primary" onClick={handleContinueToRoom}>
@@ -2464,10 +2495,9 @@ function LandingPage({
             />
             <input
               type="text"
-              placeholder="Room code"
+              placeholder="Room code or invite link"
               value={joinRoomId}
               onChange={(e) => setJoinRoomId(e.target.value)}
-              maxLength={50}
               autoFocus={Boolean(displayName)}
               onKeyDown={(e) => e.key === "Enter" && handleJoin()}
             />
@@ -2494,6 +2524,15 @@ function LandingPage({
           </div>
         )}
       </div>
+
+      <ConnectionSettingsModal
+        open={showConnModal}
+        onClose={() => setShowConnModal(false)}
+        onSaved={(cfg) => {
+          setConnCfg(cfg);
+          setError("");
+        }}
+      />
     </div>
   );
 }

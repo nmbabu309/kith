@@ -1,6 +1,6 @@
 import { useCallback, useRef, useEffect } from "react";
 import { useRoomStore } from "@/stores/roomStore";
-import { updateParticipantStatus } from "@/services/roomService";
+import { updateParticipantStatusWithBackend as updateParticipantStatus } from "@/services/connection/roomBackend";
 import type { ScreenShareOptions } from "@/types";
 import {
   buildDisplayVideoConstraints,

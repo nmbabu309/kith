@@ -3,14 +3,30 @@ import { createClient, SupabaseClient, Session } from "@supabase/supabase-js";
 // Lazy-initialized client
 let client: SupabaseClient | null = null;
 let authPromise: Promise<Session> | null = null;
+let activeUrl = "";
+let activeKey = "";
 
 export function initSupabase(url: string, key: string) {
-  if (client) return client;
-  client = createClient(url, key, {
+  const cleanUrl = url.trim();
+  const cleanKey = key.trim();
+  if (client && activeUrl === cleanUrl && activeKey === cleanKey) {
+    return client;
+  }
+  activeUrl = cleanUrl;
+  activeKey = cleanKey;
+  authPromise = null;
+  client = createClient(cleanUrl, cleanKey, {
     auth: { persistSession: true, autoRefreshToken: true },
     realtime: { params: { broadcast: { ack: false } } },
   });
   return client;
+}
+
+export function resetSupabaseClient() {
+  client = null;
+  authPromise = null;
+  activeUrl = "";
+  activeKey = "";
 }
 
 export function getSupabaseClient(): SupabaseClient {

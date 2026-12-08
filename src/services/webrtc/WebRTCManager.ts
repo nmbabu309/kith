@@ -1,4 +1,5 @@
-import { SupabaseSignalingService } from "../signaling/SupabaseSignalingService";
+import type { ISignalingService } from "../signaling/types";
+import { getConnectionConfig } from "../connection/connectionConfig";
 import type { ScreenShareOptions } from "@/types";
 import {
   DEFAULT_SCREEN_SHARE_OPTIONS,
@@ -38,7 +39,23 @@ function buildIceServers(): RTCConfiguration {
   return { iceServers };
 }
 
-const ICE_SERVERS: RTCConfiguration = buildIceServers();
+function getIceServers(): RTCConfiguration {
+  const base = buildIceServers();
+  const customTurn = getConnectionConfig().turn;
+  if (customTurn?.urls?.trim()) {
+    const servers = [...(base.iceServers || [])];
+    servers.push({
+      urls: customTurn.urls
+        .split(",")
+        .map((u) => u.trim())
+        .filter(Boolean),
+      ...(customTurn.username ? { username: customTurn.username } : {}),
+      ...(customTurn.credential ? { credential: customTurn.credential } : {}),
+    });
+    return { ...base, iceServers: servers };
+  }
+  return base;
+}
 
 // Backpressure thresholds for bulk sends (file transfer)
 export const DC_HIGH_WATER = 4 * 1024 * 1024;
@@ -62,7 +79,7 @@ interface PeerContext {
 }
 
 export class WebRTCManager {
-  private signaling: SupabaseSignalingService;
+  private signaling: ISignalingService;
   private peers: Map<string, PeerContext> = new Map();
   private localStream: MediaStream | null = null;
   private screenStream: MediaStream | null = null;
@@ -76,7 +93,7 @@ export class WebRTCManager {
   private mainStreamIds: Map<string, Set<string>> = new Map();
   private remoteScreenStreamIds: Map<string, Set<string>> = new Map();
 
-  constructor(signaling: SupabaseSignalingService) {
+  constructor(signaling: ISignalingService) {
     this.signaling = signaling;
   }
 
@@ -226,7 +243,7 @@ export class WebRTCManager {
     }
     if (existing) this.removePeer(peerId);
 
-    const pc = new RTCPeerConnection(ICE_SERVERS);
+    const pc = new RTCPeerConnection(getIceServers());
 
     // Fixed roles per pair — deterministic politeness is what makes
     // perfect negotiation safe when both sides offer simultaneously.
