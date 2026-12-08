@@ -2,22 +2,22 @@
 
 **A fast, private digital hangout room where friends and small teams can watch, listen, code, draw, and talk together — with zero required accounts.**
 
-Open Kith, pick **Instant Free (P2P)** (active by default), create a room, and share your code. Need dedicated cloud rooms for a group of 5–10? Switch once in **Connection Options**, and share a **1-Tap Team Invite Link** so nobody else has to configure anything.
+Open Kith, pick **Instant Free** (active by default with encrypted P2P signaling), create a room, and share your link or **QR code**. Need dedicated cloud rooms for a group of 5–10? Switch once in **Connection Options**, and share a **1-Tap Team Invite Link or QR Scan** so nobody else has to configure anything.
 
 ---
 
 ## Which Connection Mode Should You Use?
 
-Click **Connection Options** on the home screen (or the top-bar pill inside a room) to switch at any time.
+Click **Connection Options** on the home screen (or the top-bar pill inside a room). Only **3 everyday options** appear upfront (with Custom WebSocket & Mobile TURN tucked under **Advanced**):
 
 | Option | Best For | Cost & Setup | Pros | Keep in Mind |
 |---|---|---|---|---|
-| **Instant Free (P2P)** *(Default)* | Quick 1–4 person calls & watch parties | **$0** • **0 sec** | Zero accounts, zero keys, works out of the box | Uses public Nostr relays (1–2s extra peer discovery); rooms disappear when empty |
-| **Firebase Realtime DB** | Teams of 5–10 wanting fast, reliable rooms | **$0 free tier** • **~30 sec** | Only **1 URL** to paste, **no SQL**, fast Google presence & 1-tap Team Invites | 1 teammate needs a Google account; paste the 1-click Rules JSON so test mode never expires after 30 days |
-| **BYO Supabase** | Persistent rooms with host controls & RLS | **$0 free tier** • **~2 min** | Persistent Postgres rooms, room lock, capacity limits, RLS security, 1-tap Team Invites | Requires 1-time SQL schema + turning on Anonymous Sign-Ins |
-| **Custom WebSocket / Cloudflare** | Developers wanting `<50ms` edge routing | **$0 free tier** • **~2 min** | Lowest latency edge signaling, full control, 1-tap Team Invites | Requires deploying a small Cloudflare Worker (template included in-app) |
+| **Instant Free** *(Default)* | Quick 1–4 person calls & watch parties | **$0** • **0 sec** | Zero accounts, zero keys, per-room encrypted P2P signaling out of the box | Uses public Nostr relays (1–2s extra peer discovery); rooms disappear when empty |
+| **Firebase Cloud** | Teams of 5–10 wanting fast, reliable rooms | **$0 free tier** • **~30 sec** | Only **1 URL** to paste, **no SQL**, fast mobile/Wi-Fi presence & 1-tap Team Invites / QR | 1 teammate needs a Google account; paste the 1-click Rules JSON so test mode never expires after 30 days |
+| **BYO Supabase** | Persistent rooms with host controls & RLS | **$0 free tier** • **~2 min** | Persistent Postgres rooms, room lock, capacity limits, RLS security, 1-tap Team Invites / QR | Requires 1-time SQL schema + turning on Anonymous Sign-Ins |
+| **Custom WebSocket / Cloudflare** *(in Advanced)* | Developers wanting `<50ms` edge routing | **$0 free tier** • **~2 min** | Lowest latency edge signaling, full control, 1-tap Team Invites / QR | Requires deploying a small Cloudflare Worker (template included in-app) |
 
-> **Only 1 person does the setup:** In **Firebase**, **BYO Supabase**, or **Custom WebSocket** mode, clicking **Copy Invite Link** (`/?join=...`) or **Copy Code** (`kith:...`) automatically bundles your room's connection config. Friends paste or click the link once and join immediately.
+> **Only 1 person does the setup:** In **Firebase**, **BYO Supabase**, or **Custom WebSocket** mode, clicking **Copy Invite Link** (`/?join=...`), **Copy Code** (`kith:...`), or showing the **QR Invite** automatically bundles your room's connection config (including TURN). Friends click or scan once and join immediately.
 
 ---
 

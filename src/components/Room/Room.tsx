@@ -47,6 +47,7 @@ import InlineDevicePicker from "@/components/Room/InlineDevicePicker";
 import FocusTimerPanel from "@/components/Room/FocusTimerPanel";
 import type { ISignalingService } from "@/services/signaling/types";
 import ConnectionSettingsModal from "./ConnectionSettingsModal";
+import InviteModal from "./InviteModal";
 import {
   BACKEND_META,
   getConnectionConfig,
@@ -63,7 +64,7 @@ import {
   subscribeRoomRoster,
   type CreateRoomResult,
 } from "@/services/connection/roomBackend";
-import { Settings2 } from "lucide-react";
+import { Settings2, QrCode } from "lucide-react";
 import {
   touchPresence,
   cleanupStaleParticipants,
@@ -229,6 +230,7 @@ export default function Room() {
     getAmbientLevels()
   );
   const [showConnectionSettings, setShowConnectionSettings] = useState(false);
+  const [showInviteModal, setShowInviteModal] = useState(false);
   const [connConfigVersion, setConnConfigVersion] = useState(0);
   const [miniOverlay, setMiniOverlay] = useState(false);
   const isTauriApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -860,6 +862,10 @@ export default function Room() {
   }, [toggleVideo, videoInputId, participant, broadcastStatus]);
 
   const handleToggleScreenShare = useCallback(async () => {
+    if (!isScreenSharing && !navigator.mediaDevices?.getDisplayMedia) {
+      showToast("Screen sharing isn't supported on mobile WebViews — you can still view others' screens.");
+      return;
+    }
     const stream = await toggleScreenShare(screenOptions);
     const nextSharing = useRoomStore.getState().isScreenSharing;
     if (webrtcRef.current) {
@@ -869,7 +875,7 @@ export default function Room() {
       useRoomStore.getState().updateParticipantFields(participant.id, { isScreenSharing: nextSharing });
     }
     broadcastStatus({ isScreenSharing: nextSharing });
-  }, [toggleScreenShare, screenOptions, participant, broadcastStatus]);
+  }, [isScreenSharing, toggleScreenShare, screenOptions, participant, broadcastStatus, showToast]);
 
   const handleScreenOptionsChange = useCallback(
     async (next: ScreenShareOptions) => {
@@ -1400,6 +1406,13 @@ export default function Room() {
       run: handleCopyRoomId,
     },
     {
+      id: "inv-qr",
+      label: "Show QR Invite Code (Scan on Phone)",
+      hint: "QR",
+      group: "Room",
+      run: () => setShowInviteModal(true),
+    },
+    {
       id: "room-conn",
       label: "Connection Options (P2P / Supabase / Firebase)",
       hint: BACKEND_META[getConnectionConfig().mode].shortLabel,
@@ -1533,6 +1546,15 @@ export default function Room() {
           showToast(`Saved ${BACKEND_META[cfg.mode].shortLabel} (applies to next room)`);
         }}
       />
+
+      {room && (
+        <InviteModal
+          open={showInviteModal}
+          roomId={room.id}
+          roomName={room.name}
+          onClose={() => setShowInviteModal(false)}
+        />
+      )}
 
       {showCommandPalette && (
         <div
@@ -1763,6 +1785,15 @@ export default function Room() {
                   >
                     {copiedId ? <Check size={13} /> : <Copy size={13} />}
                     <span>{copiedId ? "Copied" : "Copy Code"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="stage-invite-btn secondary"
+                    onClick={() => setShowInviteModal(true)}
+                    title="Scan QR Invite on Phone"
+                  >
+                    <QrCode size={13} />
+                    <span>QR Invite</span>
                   </button>
                 </div>
               </div>
@@ -2254,6 +2285,7 @@ function LandingPage({
   const [loading, setLoading] = useState(false);
   const [copiedCreated, setCopiedCreated] = useState(false);
   const [showConnModal, setShowConnModal] = useState(false);
+  const [showCreatedQr, setShowCreatedQr] = useState(false);
   const [connCfg, setConnCfg] = useState(() => getConnectionConfig());
   const [lastRoom] = useState<{ roomId: string; roomName: string } | null>(() => {
     try {
@@ -2475,6 +2507,14 @@ function LandingPage({
               >
                 {copiedCreated ? "Copied" : "Copy Link"}
               </button>
+              <button
+                type="button"
+                className="landing-btn secondary copy-room-btn"
+                onClick={() => setShowCreatedQr(true)}
+                title="Show QR Code for Mobile"
+              >
+                <QrCode size={14} />
+              </button>
             </div>
             <button className="landing-btn primary" onClick={handleContinueToRoom}>
               Enter Room
@@ -2532,6 +2572,13 @@ function LandingPage({
           setConnCfg(cfg);
           setError("");
         }}
+      />
+
+      <InviteModal
+        open={showCreatedQr}
+        roomId={createdRoomId}
+        roomName={roomName.trim() || "Untitled Room"}
+        onClose={() => setShowCreatedQr(false)}
       />
     </div>
   );

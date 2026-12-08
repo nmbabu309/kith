@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { createClient } from "@supabase/supabase-js";
 import {
   X,
   Wifi,
@@ -22,11 +23,11 @@ import {
   getConnectionConfig,
   saveConnectionConfig,
   normalizeFirebaseUrl,
+  parseTurnShortcut,
   isConfigReady,
   type BackendMode,
   type ConnectionConfig,
 } from "@/services/connection/connectionConfig";
-import { createClient } from "@supabase/supabase-js";
 import { initSupabase, resetSupabaseClient } from "@/lib/supabase";
 import schemaSql from "../../../supabase/schema.sql?raw";
 
@@ -37,7 +38,9 @@ interface ConnectionSettingsModalProps {
   onSaved?: (config: ConnectionConfig) => void;
 }
 
-const MODE_ORDER: BackendMode[] = ["p2p", "firebase", "supabase", "ws"];
+// Keep the main picker dead-simple: only 3 clear options upfront.
+// Custom WebSocket / Self-host + TURN live cleanly inside "Advanced".
+const PRIMARY_MODES: BackendMode[] = ["p2p", "firebase", "supabase"];
 
 const MODE_DETAILS: Record<
   BackendMode,
@@ -49,51 +52,51 @@ const MODE_DETAILS: Record<
   }
 > = {
   p2p: {
-    bestFor: "Instant 1–4 person calls & casual hangouts",
-    setupTime: "0 sec (Ready now)",
+    bestFor: "Instant calls & watch parties",
+    setupTime: "0 sec • Ready now",
     pros: [
       "Zero accounts, API keys, or SQL setup",
-      "Works 100% free out of the box",
+      "Encrypted per-room P2P signaling ($0 forever)",
     ],
     cons: [
-      "Uses public Nostr relays (1–2s extra peer discovery)",
+      "1–2s extra peer discovery on public relays",
       "Rooms reset once everyone leaves",
     ],
   },
   firebase: {
-    bestFor: "Teams of 5–10 who want reliable rooms with no SQL",
-    setupTime: "~30 sec (1 person only)",
+    bestFor: "5–10 friends (No SQL)",
+    setupTime: "~30 sec • 1 URL",
     pros: [
-      "Only 1 URL needed — zero SQL or tables",
-      "Google free tier + 1-tap Team Invite Links",
+      "Only 1 Google URL — zero SQL or tables",
+      "Fast mobile/Wi-Fi sync + 1-tap Team Invites",
     ],
     cons: [
       "1 teammate needs a Google account once",
-      "Test mode expires in 30 days unless you paste the 1-click Rule",
+      "Paste the 1-click Rules JSON so test mode never expires",
     ],
   },
   supabase: {
-    bestFor: "Persistent rooms with host lock & strict security",
-    setupTime: "~2 min (1 person only)",
+    bestFor: "Persistent rooms & host lock",
+    setupTime: "~2 min • SQL + Key",
     pros: [
-      "Persistent Postgres rooms + room lock & capacity limits",
-      "Row-Level Security + 1-tap Team Invite Links",
+      "Persistent rooms, host lock & capacity limits",
+      "Row-Level Security + 1-tap Team Invites",
     ],
     cons: [
-      "Requires running the 1-click SQL once",
-      "Requires enabling Anonymous Sign-Ins in Supabase Auth",
+      "Run the 1-click SQL once",
+      "Turn on Anonymous Sign-Ins in Auth settings",
     ],
   },
   ws: {
-    bestFor: "Developers wanting <50ms edge relay on Cloudflare",
-    setupTime: "~2 min (Self-host)",
+    bestFor: "Self-hosted Cloudflare Worker",
+    setupTime: "~2 min • Advanced",
     pros: [
-      "Ultra-fast WebSocket edge routing (<50ms)",
-      "Full infrastructure ownership + 1-tap Team Invite Links",
+      "<50ms global edge WebSocket signaling",
+      "Full infrastructure ownership + Team Invites",
     ],
     cons: [
-      "Requires deploying a tiny Worker/relay once",
-      "No built-in persistent DB history without adding storage",
+      "Requires deploying a tiny Worker script once",
+      "No built-in DB history",
     ],
   },
 };
@@ -149,10 +152,10 @@ function modeIcon(mode: BackendMode) {
   switch (mode) {
     case "p2p":
       return <Wifi size={16} />;
-    case "supabase":
-      return <Database size={16} />;
     case "firebase":
       return <Flame size={16} />;
+    case "supabase":
+      return <Database size={16} />;
     case "ws":
       return <Globe size={16} />;
   }
@@ -193,7 +196,9 @@ export default function ConnectionSettingsModal({
   const [smartPasteSb, setSmartPasteSb] = useState("");
   const [firebaseUrl, setFirebaseUrl] = useState(initial.firebaseUrl || "");
   const [wsUrl, setWsUrl] = useState(initial.wsUrl || "");
-  const [showTurn, setShowTurn] = useState(Boolean(initial.turn?.urls));
+  const [showAdvanced, setShowAdvanced] = useState(
+    Boolean(initial.mode === "ws" || initial.turn?.urls)
+  );
   const [turnUrls, setTurnUrls] = useState(initial.turn?.urls || "");
   const [turnUser, setTurnUser] = useState(initial.turn?.username || "");
   const [turnCred, setTurnCred] = useState(initial.turn?.credential || "");
@@ -229,6 +234,19 @@ export default function ConnectionSettingsModal({
     setFirebaseUrl(extracted || raw);
     setTestStatus({ state: "idle" });
     setError("");
+  };
+
+  const handleTurnUrlChange = (raw: string) => {
+    if (raw.includes(";") || /^turns?:[^:@]+:[^@]+@/i.test(raw.trim())) {
+      const parsed = parseTurnShortcut(raw);
+      if (parsed) {
+        setTurnUrls(parsed.urls);
+        if (parsed.username) setTurnUser(parsed.username);
+        if (parsed.credential) setTurnCred(parsed.credential);
+        return;
+      }
+    }
+    setTurnUrls(raw);
   };
 
   const handleTestConnection = async () => {
@@ -361,7 +379,7 @@ export default function ConnectionSettingsModal({
       } else if (nextConfig.mode === "firebase") {
         setError("Enter your Firebase Realtime Database URL.");
       } else if (nextConfig.mode === "ws") {
-        setError("Enter a wss:// or ws:// WebSocket signaling URL.");
+        setError("Enter a wss:// or ws:// WebSocket signaling URL inside Advanced.");
       }
       return;
     }
@@ -378,8 +396,8 @@ export default function ConnectionSettingsModal({
     onClose();
   };
 
-  const handleSave = () => {
-    const cleanTurn = turnUrls.trim()
+  const buildTurnObj = () =>
+    turnUrls.trim()
       ? {
           urls: turnUrls.trim(),
           username: turnUser.trim() || undefined,
@@ -387,16 +405,15 @@ export default function ConnectionSettingsModal({
         }
       : undefined;
 
-    const next: ConnectionConfig = {
+  const handleSave = () => {
+    applyAndSave({
       mode,
       supabaseUrl: supabaseUrl.trim() || undefined,
       supabaseKey: supabaseKey.trim() || undefined,
       firebaseUrl: firebaseUrl.trim() ? normalizeFirebaseUrl(firebaseUrl) : undefined,
       wsUrl: wsUrl.trim() || undefined,
-      turn: cleanTurn,
-    };
-
-    applyAndSave(next);
+      turn: buildTurnObj(),
+    });
   };
 
   const handleQuickP2P = () => {
@@ -407,13 +424,7 @@ export default function ConnectionSettingsModal({
       supabaseKey: supabaseKey.trim() || undefined,
       firebaseUrl: firebaseUrl.trim() ? normalizeFirebaseUrl(firebaseUrl) : undefined,
       wsUrl: wsUrl.trim() || undefined,
-      turn: turnUrls.trim()
-        ? {
-            urls: turnUrls.trim(),
-            username: turnUser.trim() || undefined,
-            credential: turnCred.trim() || undefined,
-          }
-        : undefined,
+      turn: buildTurnObj(),
     });
   };
 
@@ -430,8 +441,8 @@ export default function ConnectionSettingsModal({
           <div>
             <h3>Choose How Kith Connects</h3>
             <p className="conn-subtitle">
-              Only <strong>1 teammate</strong> needs to set up a cloud option — everyone else joins with a{" "}
-              <strong>1-tap Team Invite Link</strong>.
+              Only <strong>1 teammate</strong> configures a cloud option — everyone else joins with a{" "}
+              <strong>1-tap link or QR scan</strong>.
             </p>
           </div>
           <button type="button" className="header-icon-btn" onClick={onClose} title="Close">
@@ -442,8 +453,8 @@ export default function ConnectionSettingsModal({
         <div className="conn-guide-banner">
           <Sparkles size={14} />
           <span>
-            <strong>Not sure which to pick?</strong> Stay on <strong>Instant Free (P2P)</strong> for zero setup, or pick{" "}
-            <strong>Firebase</strong> for a permanent 5–10 person team room in ~30 seconds.
+            <strong>Simplest rule:</strong> Use <strong>Instant Free</strong> to jump straight in, or{" "}
+            <strong>Firebase Cloud</strong> (1 URL, no SQL) for reliable 5–10 person team rooms.
           </span>
         </div>
 
@@ -453,8 +464,8 @@ export default function ConnectionSettingsModal({
           </div>
         )}
 
-        <div className="conn-mode-grid">
-          {MODE_ORDER.map((m) => {
+        <div className="conn-mode-grid conn-mode-grid-3">
+          {PRIMARY_MODES.map((m) => {
             const meta = BACKEND_META[m];
             const info = MODE_DETAILS[m];
             const active = mode === m;
@@ -484,7 +495,7 @@ export default function ConnectionSettingsModal({
         <div className="conn-config-panel">
           <div className="conn-pros-cons">
             <div className="conn-pc-col pros">
-              <div className="conn-pc-title">Why pick this</div>
+              <div className="conn-pc-title">Why pick {BACKEND_META[mode].shortLabel}</div>
               <ul>
                 {details.pros.map((item) => (
                   <li key={item}>✓ {item}</li>
@@ -505,7 +516,7 @@ export default function ConnectionSettingsModal({
             <div className="conn-info-box">
               <strong>Zero steps required</strong>
               <span>
-                Click <strong>Save &amp; Use Instant P2P</strong> below, create a room, and send the short code to friends.
+                Click <strong>Save &amp; Use Instant Free</strong> below, create a room, and share your link or QR code.
               </span>
             </div>
           )}
@@ -513,13 +524,28 @@ export default function ConnectionSettingsModal({
           {mode === "firebase" && (
             <div className="conn-fields">
               <div className="conn-steps-strip">
-                <span><strong>1.</strong> Open <a href="https://console.firebase.google.com/" target="_blank" rel="noreferrer" className="conn-ext-link">Firebase Console <ExternalLink size={11} /></a> → Build → Realtime Database → Create</span>
-                <span><strong>2.</strong> Paste rules or start in Test Mode</span>
-                <span><strong>3.</strong> Paste your Database URL below</span>
+                <span>
+                  <strong>1.</strong> Open{" "}
+                  <a
+                    href="https://console.firebase.google.com/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="conn-ext-link"
+                  >
+                    Firebase Console <ExternalLink size={11} />
+                  </a>{" "}
+                  → Build → Realtime Database → Create
+                </span>
+                <span>
+                  <strong>2.</strong> Paste the 1-click Rules JSON below into Firebase Rules (never expires)
+                </span>
+                <span>
+                  <strong>3.</strong> Paste your Database URL or <code>firebaseConfig</code> snippet
+                </span>
               </div>
 
               <label className="conn-field">
-                <span>Firebase Realtime Database URL (or paste full firebaseConfig)</span>
+                <span>Firebase Realtime Database URL (auto-extracted from config snippets)</span>
                 <div className="conn-input-with-btn">
                   <input
                     type="text"
@@ -539,9 +565,7 @@ export default function ConnectionSettingsModal({
               </label>
 
               <div className="conn-helper-row">
-                <span className="conn-helper-text">
-                  Want rules that never expire after 30 days? Paste this in Firebase Rules tab:
-                </span>
+                <span className="conn-helper-text">Recommended Firebase security rule (scopes access to /kith):</span>
                 <button
                   type="button"
                   className="conn-copy-sql-btn"
@@ -557,18 +581,33 @@ export default function ConnectionSettingsModal({
           {mode === "supabase" && (
             <div className="conn-fields">
               <div className="conn-steps-strip">
-                <span><strong>1.</strong> Open <a href="https://supabase.com/dashboard" target="_blank" rel="noreferrer" className="conn-ext-link">Supabase Dashboard <ExternalLink size={11} /></a> → Auth → Enable <strong>Anonymous Sign-Ins</strong></span>
-                <span><strong>2.</strong> Click <strong>Copy Setup SQL</strong> and run in SQL Editor</span>
-                <span><strong>3.</strong> Auto-fill URL &amp; Key below</span>
+                <span>
+                  <strong>1.</strong> Open{" "}
+                  <a
+                    href="https://supabase.com/dashboard"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="conn-ext-link"
+                  >
+                    Supabase Dashboard <ExternalLink size={11} />
+                  </a>{" "}
+                  → Auth → Enable <strong>Anonymous Sign-Ins</strong>
+                </span>
+                <span>
+                  <strong>2.</strong> Click <strong>Copy Setup SQL</strong> and run in SQL Editor
+                </span>
+                <span>
+                  <strong>3.</strong> Paste URL &amp; Key below (or paste both together)
+                </span>
               </div>
 
               <label className="conn-field conn-smart-paste">
                 <span>
-                  <Wand2 size={12} /> Quick Auto-Fill (optional — paste both URL &amp; Key or .env snippet at once)
+                  <Wand2 size={12} /> Quick Auto-Fill (paste URL + Key or .env snippet at once)
                 </span>
                 <input
                   type="text"
-                  placeholder="Paste VITE_SUPABASE_URL + VITE_SUPABASE_ANON_KEY together to auto-split"
+                  placeholder="Paste VITE_SUPABASE_URL + VITE_SUPABASE_ANON_KEY together"
                   value={smartPasteSb}
                   onChange={(e) => handleSmartSupabaseChange(e.target.value)}
                 />
@@ -625,9 +664,24 @@ export default function ConnectionSettingsModal({
           {mode === "ws" && (
             <div className="conn-fields">
               <div className="conn-steps-strip">
-                <span><strong>1.</strong> Open <a href="https://dash.cloudflare.com/" target="_blank" rel="noreferrer" className="conn-ext-link">Cloudflare Dashboard <ExternalLink size={11} /></a> → Create Worker + Durable Object binding <code>KITH_ROOM</code></span>
-                <span><strong>2.</strong> Paste the 1-click Worker relay script &amp; deploy</span>
-                <span><strong>3.</strong> Paste your <code>wss://</code> URL below</span>
+                <span>
+                  <strong>1.</strong> Open{" "}
+                  <a
+                    href="https://dash.cloudflare.com/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="conn-ext-link"
+                  >
+                    Cloudflare Dashboard <ExternalLink size={11} />
+                  </a>{" "}
+                  → Worker + Durable Object binding <code>KITH_ROOM</code>
+                </span>
+                <span>
+                  <strong>2.</strong> Paste the Worker relay script &amp; deploy
+                </span>
+                <span>
+                  <strong>3.</strong> Paste your <code>wss://</code> URL below
+                </span>
               </div>
 
               <label className="conn-field">
@@ -654,9 +708,7 @@ export default function ConnectionSettingsModal({
               </label>
 
               <div className="conn-helper-row">
-                <span className="conn-helper-text">
-                  Ready-to-deploy Cloudflare Worker template included:
-                </span>
+                <span className="conn-helper-text">Ready-to-deploy Cloudflare Worker template:</span>
                 <button
                   type="button"
                   className="conn-copy-sql-btn"
@@ -683,22 +735,48 @@ export default function ConnectionSettingsModal({
           <button
             type="button"
             className="conn-turn-toggle"
-            onClick={() => setShowTurn((v) => !v)}
+            onClick={() => setShowAdvanced((v) => !v)}
           >
-            {showTurn ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            {showAdvanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             <Shield size={13} />
-            <span>Custom TURN Relay (Optional — helps strict 4G/CGNAT mobile networks)</span>
+            <span>Advanced: Self-Host WebSocket &amp; Mobile 4G/5G TURN Relay</span>
           </button>
 
-          {showTurn && (
+          {showAdvanced && (
             <div className="conn-turn-fields">
+              <div className="conn-adv-row">
+                <div>
+                  <strong>Self-Hosted WebSocket / Cloudflare Worker</strong>
+                  <span className="conn-helper-text">
+                    For developers deploying their own edge relay instead of P2P/Firebase/Supabase.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className={`conn-copy-sql-btn ${mode === "ws" ? "active" : ""}`}
+                  onClick={() => {
+                    setMode("ws");
+                    setError("");
+                    setTestStatus({ state: "idle" });
+                  }}
+                >
+                  <Globe size={13} />
+                  <span>{mode === "ws" ? "Selected" : "Use Custom WS"}</span>
+                </button>
+              </div>
+
+              <div className="conn-adv-divider" />
+
               <label className="conn-field">
-                <span>TURN URL(s)</span>
+                <span>
+                  TURN Relay URL (Optional — helps calls on strict 4G/5G carrier data; supports{" "}
+                  <code>turn:user:pass@host</code> or Metered/Cloudflare free TURN)
+                </span>
                 <input
                   type="text"
-                  placeholder="turn:global.turn.metered.ca:80,turns:global.turn.metered.ca:443"
+                  placeholder="turn:global.turn.metered.ca:80 or user;pass;turn:host:3478"
                   value={turnUrls}
-                  onChange={(e) => setTurnUrls(e.target.value)}
+                  onChange={(e) => handleTurnUrlChange(e.target.value)}
                 />
               </label>
               <div className="conn-turn-creds">
@@ -721,6 +799,27 @@ export default function ConnectionSettingsModal({
                   />
                 </label>
               </div>
+              <div className="conn-helper-text">
+                Need free mobile TURN? Grab free credentials from{" "}
+                <a
+                  href="https://www.metered.ca/tools/openrelay/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="conn-ext-link"
+                >
+                  Metered Open Relay <ExternalLink size={10} />
+                </a>{" "}
+                or{" "}
+                <a
+                  href="https://dash.cloudflare.com/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="conn-ext-link"
+                >
+                  Cloudflare TURN <ExternalLink size={10} />
+                </a>{" "}
+                and paste once — team invite links forward TURN automatically.
+              </div>
             </div>
           )}
         </div>
@@ -730,7 +829,7 @@ export default function ConnectionSettingsModal({
         <div className="conn-footer">
           {mode !== "p2p" ? (
             <button type="button" className="landing-btn secondary" onClick={handleQuickP2P}>
-              Switch to Instant P2P
+              Switch to Instant Free
             </button>
           ) : (
             <span />

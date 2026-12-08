@@ -17,6 +17,7 @@ function buildIceServers(): RTCConfiguration {
   const iceServers: RTCIceServer[] = [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" },
+    { urls: "stun:stun.cloudflare.com:3478" },
   ];
 
   const turnUrlsRaw = import.meta.env.VITE_TURN_URLS || import.meta.env.VITE_TURN_URL;
@@ -92,9 +93,42 @@ export class WebRTCManager {
   // peerId -> stream ids classified as the peer's "main" or "screen" stream
   private mainStreamIds: Map<string, Set<string>> = new Map();
   private remoteScreenStreamIds: Map<string, Set<string>> = new Map();
+  private cleanupNetworkWatchers: (() => void) | null = null;
+  private iceRestartTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
 
   constructor(signaling: ISignalingService) {
     this.signaling = signaling;
+    this.setupNetworkHandoverWatchers();
+  }
+
+  private setupNetworkHandoverWatchers() {
+    if (typeof window === "undefined") return;
+
+    const triggerIceRecovery = () => {
+      this.peers.forEach((ctx, peerId) => {
+        if (!ctx.polite && ctx.pc.connectionState !== "closed") {
+          try {
+            ctx.pc.restartIce();
+          } catch {
+            /* ignore if closed */
+          }
+        } else if (ctx.pc.iceConnectionState === "failed") {
+          this.removePeer(peerId);
+          this.ensurePeerConnection(peerId);
+        }
+      });
+    };
+
+    const nav = navigator as unknown as {
+      connection?: EventTarget;
+    };
+    window.addEventListener("online", triggerIceRecovery);
+    nav.connection?.addEventListener?.("change", triggerIceRecovery);
+
+    this.cleanupNetworkWatchers = () => {
+      window.removeEventListener("online", triggerIceRecovery);
+      nav.connection?.removeEventListener?.("change", triggerIceRecovery);
+    };
   }
 
   setCallbacks(cb: PeerCallbacks) {
@@ -301,21 +335,55 @@ export class WebRTCManager {
     }
 
     pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === "failed") {
+      const existingTimer = this.iceRestartTimers.get(peerId);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        this.iceRestartTimers.delete(peerId);
+      }
+
+      if (pc.iceConnectionState === "disconnected") {
+        // Mobile Wi-Fi <-> 4G transitions often pause briefly; try ICE restart before recreating.
+        if (!ctx.polite) {
+          const t = setTimeout(() => {
+            if (pc.iceConnectionState === "disconnected" || pc.iceConnectionState === "failed") {
+              try {
+                pc.restartIce();
+              } catch {
+                /* fallback handled by failed branch */
+              }
+            }
+          }, 2500);
+          this.iceRestartTimers.set(peerId, t);
+        }
+      } else if (pc.iceConnectionState === "failed") {
         console.warn(`[WebRTC] ICE failed with ${peerId}, restarting...`);
         // Only ONE side retries, otherwise both recreate and glare forever.
         if (!ctx.polite) {
-          setTimeout(() => {
-            this.removePeer(peerId);
-            this.ensurePeerConnection(peerId);
-          }, 1000 + Math.random() * 500);
+          try {
+            pc.restartIce();
+          } catch {
+            /* ignore */
+          }
+          const t = setTimeout(() => {
+            if (pc.iceConnectionState === "failed" || pc.connectionState === "failed") {
+              this.removePeer(peerId);
+              this.ensurePeerConnection(peerId);
+            }
+          }, 1500 + Math.random() * 500);
+          this.iceRestartTimers.set(peerId, t);
         }
       }
     };
 
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "closed" || pc.connectionState === "failed") {
+      if (pc.connectionState === "closed") {
         this.removePeer(peerId);
+      } else if (pc.connectionState === "failed" && ctx.polite) {
+        // Wait briefly for impolite peer's ICE restart offer before cleaning up
+        const t = setTimeout(() => {
+          if (pc.connectionState === "failed") this.removePeer(peerId);
+        }, 4000);
+        this.iceRestartTimers.set(peerId, t);
       }
     };
 
@@ -579,6 +647,11 @@ export class WebRTCManager {
   }
 
   private removePeer(peerId: string) {
+    const t = this.iceRestartTimers.get(peerId);
+    if (t) {
+      clearTimeout(t);
+      this.iceRestartTimers.delete(peerId);
+    }
     const ctx = this.peers.get(peerId);
     if (!ctx) return;
     try {
@@ -593,6 +666,10 @@ export class WebRTCManager {
   }
 
   disconnect() {
+    this.cleanupNetworkWatchers?.();
+    this.cleanupNetworkWatchers = null;
+    this.iceRestartTimers.forEach((t) => clearTimeout(t));
+    this.iceRestartTimers.clear();
     this.peers.forEach((ctx) => {
       try {
         ctx.pc.close();

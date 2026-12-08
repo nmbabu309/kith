@@ -40,7 +40,14 @@ export class P2PSignalingService implements ISignalingService {
     this.currentRoomId = roomId;
     this.name = displayName;
 
-    const room = joinRoom({ appId: P2P_APP_ID }, roomId);
+    const room = joinRoom(
+      {
+        appId: P2P_APP_ID,
+        // Encrypts SDP/ICE/chat signaling payloads over public Nostr relays per room
+        password: `kith-p2p-${roomId}`,
+      },
+      roomId
+    );
     this.room = room;
 
     const signalAction = room.makeAction<any>("kith-sig") as SignalAction;

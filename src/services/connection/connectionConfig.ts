@@ -30,30 +30,65 @@ export const BACKEND_META: Record<
   { label: string; shortLabel: string; badge: string; desc: string }
 > = {
   p2p: {
-    label: "Instant Free (Zero Setup)",
-    shortLabel: "Instant P2P",
-    badge: "Default • Free",
-    desc: "Works immediately with no accounts, servers, or keys.",
+    label: "Instant Free",
+    shortLabel: "Instant Free",
+    badge: "Zero Setup • $0",
+    desc: "Ready right now. No login, keys, or database.",
+  },
+  firebase: {
+    label: "Firebase Cloud",
+    shortLabel: "Firebase",
+    badge: "Fastest Team • 30s",
+    desc: "1 Google URL, zero SQL. Best for 5–10 friends.",
   },
   supabase: {
     label: "BYO Supabase",
     shortLabel: "Supabase",
-    badge: "Team Link",
-    desc: "Use your own free Supabase project and share 1-tap invites.",
-  },
-  firebase: {
-    label: "Firebase Realtime DB",
-    shortLabel: "Firebase",
-    badge: "Google • No SQL",
-    desc: "Paste 1 free Firebase Realtime Database URL—no SQL setup needed.",
+    badge: "Persistent + Lock",
+    desc: "Host room locks, capacity caps & SQL persistence.",
   },
   ws: {
-    label: "Custom WebSocket / Cloudflare",
+    label: "Custom Relay (WS)",
     shortLabel: "Custom WS",
-    badge: "Edge / Self-Host",
-    desc: "Connect to your own Cloudflare Worker or wss:// signaling URL.",
+    badge: "Self-Host / Dev",
+    desc: "Your own Cloudflare Worker or wss:// signaling server.",
   },
 };
+
+/**
+ * Parses single-line TURN shortcuts like:
+ * - "user;pass;turn:host:3478" (VDO.Ninja style)
+ * - "turn:user:pass@host:3478"
+ * - "turn:host:3478,turns:host:443"
+ */
+export function parseTurnShortcut(raw: string): TurnConfig | null {
+  const s = raw.trim();
+  if (!s) return null;
+
+  // user;pass;turn:host:port
+  if (s.includes(";")) {
+    const parts = s.split(";").map((p) => p.trim());
+    if (parts.length >= 3 && parts[2]) {
+      return {
+        urls: parts.slice(2).join(","),
+        username: parts[0] || undefined,
+        credential: parts[1] || undefined,
+      };
+    }
+  }
+
+  // turns?:user:pass@host...
+  const authMatch = s.match(/^(turns?:)([^:@]+):([^@]+)@(.+)$/i);
+  if (authMatch) {
+    return {
+      urls: `${authMatch[1].toLowerCase()}${authMatch[4]}`,
+      username: authMatch[2],
+      credential: authMatch[3],
+    };
+  }
+
+  return { urls: s };
+}
 
 export function normalizeFirebaseUrl(raw: string): string {
   let u = raw.trim().replace(/\/+$/, "");
@@ -188,13 +223,24 @@ export function parseInviteInput(rawInput: string): DecodedInviteToken {
   const trimmed = rawInput.trim();
   if (!trimmed) return { roomId: "" };
 
-  // Handle full URL pasted into "Join with Code" box
-  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+  // Handle full URL or mobile kith:// deep link pasted into "Join with Code" box
+  if (
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("kith://")
+  ) {
     try {
-      const u = new URL(trimmed);
+      const normalized = trimmed.startsWith("kith://")
+        ? trimmed.replace(/^kith:\/\//i, "https://kith.local/")
+        : trimmed;
+      const u = new URL(normalized);
       const joinParam = u.searchParams.get("join");
       if (joinParam) {
         return parseInviteInput(`kith:${joinParam}`);
+      }
+      if (u.pathname.startsWith("/join/")) {
+        const pathToken = u.pathname.slice(6).replace(/\/+$/, "");
+        if (pathToken) return parseInviteInput(`kith:${pathToken}`);
       }
       const roomParam = u.searchParams.get("room");
       const modeParam = u.searchParams.get("m") as BackendMode | null;

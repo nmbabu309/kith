@@ -4861,11 +4861,112 @@ body {
   margin-left: auto;
 }
 
-@media (max-width: 540px) {
+.conn-mode-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 600px) {
   .conn-mode-grid,
+  .conn-mode-grid-3,
   .conn-turn-creds,
   .conn-pros-cons,
   .conn-two-col {
     grid-template-columns: 1fr;
   }
+}
+
+.conn-adv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.conn-adv-row strong {
+  display: block;
+  font-size: 12.5px;
+  margin-bottom: 2px;
+}
+
+.conn-adv-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 2px 0;
+}
+
+.conn-copy-sql-btn.active {
+  border-color: var(--accent);
+  background: rgba(91, 108, 255, 0.22);
+  color: #e0e7ff;
+}
+
+/* QR Invite Modal */
+.invite-qr-modal {
+  max-width: 390px;
+  text-align: center;
+}
+
+.invite-qr-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+}
+
+.invite-qr-sub {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 7px;
+  font-size: 12.5px !important;
+  line-height: 1.45;
+  margin-bottom: 16px !important;
+  text-align: left;
+}
+
+.invite-qr-sub svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: #a5b4fc;
+}
+
+.invite-qr-frame {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  border-radius: var(--radius-lg);
+  background: #ffffff;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+  margin-bottom: 18px;
+}
+
+.invite-qr-frame img {
+  display: block;
+  border-radius: 6px;
+}
+
+.invite-qr-placeholder {
+  width: 200px;
+  height: 200px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #475569;
+  font-size: 13px;
+}
+
+.invite-qr-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.invite-qr-actions .landing-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
 }
